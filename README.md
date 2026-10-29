@@ -165,7 +165,7 @@ Other keys:
 - **F4**, or clicking both sticks together, opens and closes the settings menu
 - **F11** or **Alt+Enter** toggles fullscreen
 - **F12** saves the window as a PNG in a `screenshots` folder next to the settings file (they contain the game's artwork, so keep them for your own use)
-- **Esc** quits, or closes the settings menu if it's open
+- **Esc** asks before quitting (Enter quits), or closes the settings menu if it's open
 - **F1** cycles ambient occlusion: off, on, and occlusion only
 - **F2** and **F3** are depth views for debugging: F3 cycles off, grey, and bands, and F2 picks which buffer is shown. They are off unless you tick **Cycle debug views** in the Keyboard tab or set `debug_views = 1` under `[input]` in the settings file
 - **Diagnostic capture buttons** (F5 to F10) are off unless you tick **Diagnostic capture buttons** in the Keyboard tab or set `debug_hotkeys = 1` under `[input]` in the settings file:
@@ -252,7 +252,7 @@ The PS2's VU1 runs small vector programs that the game uploads to it while it's 
    .\build\gcc\ac5.exe --data generated --disc "C:\path\to\game.iso" --watchdog 0
    ```
 
-   Get through the menus and into a mission, because some of the programs only get uploaded once you're actually flying. A short run that never leaves the menus only records the menu programs. Quit with Esc when you're done, and on the way out it writes `out\vu_programs\` (a `manifest.json` plus a `.bin` for each program).
+   Get through the menus and into a mission, because some of the programs only get uploaded once you're actually flying. A short run that never leaves the menus only records the menu programs. Quit with Esc and Enter when you're done, and on the way out it writes `out\vu_programs\` (a `manifest.json` plus a `.bin` for each program).
 
 2. Turn them into C. `PYTHONPATH` still needs to point at `tools` for this:
 
