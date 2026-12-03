@@ -1502,7 +1502,7 @@ static int vk_init(void) {
     VkQueueFamilyProperties qprops[16];
     const char *const *sdl_exts;
     Uint32 nsdl = 0;
-    const char *dev_exts[1] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
+    const char *dev_exts[2] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME, NULL };
     float prio = 1.0f;
     VkDescriptorPoolSize psz;
     VkDescriptorPoolCreateInfo pci;
@@ -1531,6 +1531,28 @@ static int vk_init(void) {
     ici.pApplicationInfo = &app;
     ici.enabledExtensionCount = nsdl;
     ici.ppEnabledExtensionNames = sdl_exts;
+    /* MoltenVK (macOS) is a portability driver: the loader hides it unless the
+     * instance opts in to portability enumeration. */
+    {   static const char *inst_exts[32];
+        u32 nie = 0, k, navail = 0;
+        VkExtensionProperties *avail;
+        for (k = 0; k < nsdl && nie < 30; k++) inst_exts[nie++] = sdl_exts[k];
+        vkEnumerateInstanceExtensionProperties(NULL, &navail, NULL);
+        avail = (VkExtensionProperties *)calloc(navail ? navail : 1, sizeof *avail);
+        if (avail) {
+            vkEnumerateInstanceExtensionProperties(NULL, &navail, avail);
+            for (k = 0; k < navail; k++)
+                if (!strcmp(avail[k].extensionName,
+                            VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) {
+                    inst_exts[nie++] = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
+                    ici.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+                    break;
+                }
+            free(avail);
+        }
+        ici.enabledExtensionCount = nie;
+        ici.ppEnabledExtensionNames = inst_exts;
+    }
     VKCHK(vkCreateInstance(&ici, NULL, &inst));
 
     if (!SDL_Vulkan_CreateSurface(window, inst, NULL, &surface)) {
@@ -1629,6 +1651,24 @@ static int vk_init(void) {
     dci.pQueueCreateInfos = &qci;
     dci.enabledExtensionCount = 1;
     dci.ppEnabledExtensionNames = dev_exts;
+    /* A portability device (MoltenVK) must have VK_KHR_portability_subset
+     * enabled when it advertises it. */
+    {   u32 ndx = 0, k;
+        VkExtensionProperties *dav;
+        vkEnumerateDeviceExtensionProperties(phys, NULL, &ndx, NULL);
+        dav = (VkExtensionProperties *)calloc(ndx ? ndx : 1, sizeof *dav);
+        if (dav) {
+            vkEnumerateDeviceExtensionProperties(phys, NULL, &ndx, dav);
+            for (k = 0; k < ndx; k++)
+                if (!strcmp(dav[k].extensionName, "VK_KHR_portability_subset")) {
+                    dev_exts[1] = "VK_KHR_portability_subset";
+                    dci.enabledExtensionCount = 2;
+                    ps2_log("vk: portability subset device (MoltenVK)");
+                    break;
+                }
+            free(dav);
+        }
+    }
     VKCHK(vkCreateDevice(phys, &dci, NULL, &dev));
     vkGetDeviceQueue(dev, qfamily, 0, &queue);
     pipe_cache_open();
@@ -4426,7 +4466,8 @@ static void apply_window_settings(void) {
         }
         SDL_SetWindowFullscreenMode(window, ok ? &mode : NULL);
         want_fullscreen = 1;
-        SDL_SetWindowFullscreen(window, true);
+        if (!SDL_SetWindowFullscreen(window, true))
+            ps2_log("vk: SDL_SetWindowFullscreen: %s", SDL_GetError());
     }
     swap_dirty = 1;
 }
@@ -4457,6 +4498,9 @@ static void pump_events(void) {
             if (!window_hidden) window_closed = 1;
             break;
         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+            ps2_log("vk: window is now %dx%d px (fullscreen %s)",
+                    e.window.data1, e.window.data2,
+                    (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) ? "yes" : "no");
             swap_dirty = 1;
             break;
         case SDL_EVENT_WINDOW_RESIZED:
@@ -4556,6 +4600,11 @@ static void *renderer_main(void *arg) {
                                                 : "ps2recomp",
                               ps2_cfg.window_w, ps2_cfg.window_h,
                               SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE
+#ifdef __APPLE__
+                              /* without this the swapchain is the point size,
+                               * and macOS upscales it on Retina displays */
+                              | SDL_WINDOW_HIGH_PIXEL_DENSITY
+#endif
                               | (window_hidden ? SDL_WINDOW_HIDDEN : 0));
     if (!window) {
         ps2_log("vk: SDL_CreateWindow: %s", SDL_GetError());
@@ -4648,6 +4697,39 @@ static void *renderer_main(void *arg) {
 
 static pthread_t renderer_thread;
 
+/* macOS (Cocoa) only lets the main thread create windows and pump events, so
+ * on Apple the process main thread runs renderer_main and the whole guest runs
+ * on a secondary thread.  host_mode is switched on by ps2_main.c before the
+ * guest thread starts; ps2_video_init then asks the main thread to start the
+ * renderer instead of spawning a thread of its own. */
+static int host_mode, host_req, host_guest_done, renderer_done;
+
+void ps2_video_host_enable(void) { host_mode = 1; }
+
+void ps2_video_host_guest_done(void) {
+    pthread_mutex_lock(&list_lock);
+    host_guest_done = 1;
+    pthread_cond_broadcast(&list_cv);
+    pthread_mutex_unlock(&list_lock);
+}
+
+/* Called on the main thread.  Returns once the renderer has finished, or the
+ * guest ended without ever asking for video. */
+void ps2_video_host_loop(void) {
+    int run;
+    pthread_mutex_lock(&list_lock);
+    while (!host_req && !host_guest_done)
+        pthread_cond_wait(&list_cv, &list_lock);
+    run = host_req;
+    pthread_mutex_unlock(&list_lock);
+    if (!run) return;
+    renderer_main(window_title);
+    pthread_mutex_lock(&list_lock);
+    renderer_done = 1;
+    pthread_cond_broadcast(&list_cv);
+    pthread_mutex_unlock(&list_lock);
+}
+
 int ps2_video_init(const char *title, int width, int height) {
     { const char *o = getenv("PS2_DEBUG_SOLID");
       debug_solid = o ? (u32)strtoul(o, NULL, 0) : 0u;
@@ -4688,7 +4770,13 @@ int ps2_video_init(const char *title, int width, int height) {
             ps2_log("vk: lockstep present -- fields are waited for, never dropped");
         }
     }
-    if (pthread_create(&renderer_thread, NULL, renderer_main, window_title) != 0)
+    if (host_mode) {
+        pthread_mutex_lock(&list_lock);
+        host_req = 1;
+        pthread_cond_broadcast(&list_cv);
+        pthread_mutex_unlock(&list_lock);
+    } else if (pthread_create(&renderer_thread, NULL, renderer_main,
+                              window_title) != 0)
         return -1;
     pthread_mutex_lock(&list_lock);
     while (renderer_running == 0)
@@ -5758,6 +5846,12 @@ void ps2_video_shutdown(void) {
     renderer_running = -1;
     pthread_cond_broadcast(&list_cv);
     pthread_mutex_unlock(&list_lock);
-    pthread_join(renderer_thread, NULL);
+    if (host_mode) {
+        pthread_mutex_lock(&list_lock);
+        while (!renderer_done)
+            pthread_cond_wait(&list_cv, &list_lock);
+        pthread_mutex_unlock(&list_lock);
+    } else
+        pthread_join(renderer_thread, NULL);
     if (dev) vkDeviceWaitIdle(dev);
 }

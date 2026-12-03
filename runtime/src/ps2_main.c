@@ -425,7 +425,7 @@ static LONG WINAPI ps2_crash_filter(EXCEPTION_POINTERS *ep) {
 }
 #endif
 
-int main(int argc, char **argv) {
+static int ps2_game_main(int argc, char **argv) {
     ps2_settings_defaults(&ps2_cfg);
     const char *dir = ".";
     const char *disc = NULL;
@@ -728,3 +728,41 @@ int main(int argc, char **argv) {
     if (want_video) ps2_video_shutdown();
     return 0;
 }
+
+#ifdef __APPLE__
+/* Cocoa wants windows and the event loop on the process main thread, so the
+ * main thread hosts the renderer and the guest runs on its own thread (with a
+ * large stack: the default for a secondary thread is only 512 KB). */
+extern void ps2_video_host_enable(void);
+extern void ps2_video_host_loop(void);
+extern void ps2_video_host_guest_done(void);
+
+struct guest_launch { int argc; char **argv; int rc; };
+
+static void *guest_thread_main(void *p) {
+    struct guest_launch *g = (struct guest_launch *)p;
+    g->rc = ps2_game_main(g->argc, g->argv);
+    ps2_video_host_guest_done();
+    return NULL;
+}
+
+int main(int argc, char **argv) {
+    struct guest_launch g = { argc, argv, 0 };
+    pthread_attr_t at;
+    pthread_t th;
+    pthread_attr_init(&at);
+    pthread_attr_setstacksize(&at, (size_t)256 << 20);
+    ps2_video_host_enable();
+    if (pthread_create(&th, &at, guest_thread_main, &g) != 0) {
+        fprintf(stderr, "cannot start the guest thread\n");
+        return 1;
+    }
+    ps2_video_host_loop();
+    pthread_join(th, NULL);
+    return g.rc;
+}
+#else
+int main(int argc, char **argv) {
+    return ps2_game_main(argc, argv);
+}
+#endif
