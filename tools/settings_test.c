@@ -10,6 +10,8 @@
 u8 *ps2_pt[PS2_PT_ENTRIES];
 u8 *ps2_ram;
 u8 *ps2_spr;
+float ps2_vk_display_aspect = 16.0f / 9.0f;
+u32 ps2_gs_frame_count;
 void ps2_log(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -276,18 +278,37 @@ int main(void) {
     }
 
     {
-        ps2_w32(0x00440828u, 0x440315C2u);
-        ps2_w32(0x0044082Cu, 0x441013D7u);
+        /* the mission camera's projection scale: narrowed by (4:3 / display aspect)
+         * with the widescreen view on, put back exactly with it off, and left
+         * alone when something else has changed the word */
+        float want = 571.26f * 0.75f, got;
+        u32 w;
+        ps2_w32(0x00440830u, 0x440ED0A3u);
+        ps2_vk_display_aspect = 16.0f / 9.0f;
         ps2_cfg.widescreen = 1;
         ps2_settings_apply_game_patches();
-        CHECK(ps2_r32(0x00440828u) == 0x43D638F3u && ps2_r32(0x0044082Cu) == 0x43EB7385u, "patch not applied");
+        w = ps2_r32(0x00440830u);
+        memcpy(&got, &w, 4);
+        CHECK(fabsf(got - want) < 0.01f, "16:9 scale %f, wanted %f", got, want);
+        CHECK(fabsf(ps2_ws_ky - 4.0f / 3.0f) < 0.001f, "vertical restore %f", ps2_ws_ky);
+        ps2_vk_display_aspect = 21.0f / 9.0f;
+        ps2_settings_apply_game_patches();
+        w = ps2_r32(0x00440830u);
+        memcpy(&got, &w, 4);
+        CHECK(fabsf(got - 571.26f * (4.0f / 3.0f) / (21.0f / 9.0f)) < 0.01f, "21:9 scale %f", got);
         ps2_cfg.widescreen = 0;
         ps2_settings_apply_game_patches();
-        CHECK(ps2_r32(0x00440828u) == 0x440315C2u && ps2_r32(0x0044082Cu) == 0x441013D7u, "patch not removed");
-        ps2_w32(0x00440828u, 0x12345678u);
+        CHECK(ps2_r32(0x00440830u) == 0x440ED0A3u, "patch not removed");
+        CHECK(ps2_ws_ky == 1.0f, "vertical restore not reset");
+        ps2_vk_display_aspect = 4.0f / 3.0f;
         ps2_cfg.widescreen = 1;
         ps2_settings_apply_game_patches();
-        CHECK(ps2_r32(0x00440828u) == 0x12345678u, "patch overwrote an unexpected value");
+        CHECK(ps2_r32(0x00440830u) == 0x440ED0A3u, "a 4:3 display changed the scale");
+        ps2_w32(0x00440830u, 0x12345678u);
+        ps2_vk_display_aspect = 16.0f / 9.0f;
+        ps2_settings_apply_game_patches();
+        CHECK(ps2_r32(0x00440830u) == 0x12345678u, "patch overwrote an unexpected value");
+        ps2_cfg.widescreen = 0;
     }
 
     printf("settings test: %s\n", fails ? "FAILED" : "all checks passed");

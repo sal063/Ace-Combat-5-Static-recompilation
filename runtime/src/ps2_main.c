@@ -626,6 +626,9 @@ static int ps2_game_main(int argc, char **argv) {
         extern void ps2_hook_selftest_attach(void);
         ps2_hook_selftest_attach();
     }
+    if (ps2_hook_before(0x0015CCB8u, ps2_ws_cam_hook, NULL, 0, "widescreen view") < 0)
+        ps2_log("settings: widescreen view cannot hook the camera builder; "
+                "the 3D picture will not be widened");
     if (load_image(dir) != 0) return 1;
     ps2_mod_init();
     if (disc && ps2_vfs_open(disc) != 0)

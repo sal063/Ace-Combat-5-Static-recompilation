@@ -103,7 +103,8 @@ if [ -z "$DISC" ] || [ ! -e "$DISC" ]; then
     printf '%s\n' "$DISC" > "$CFG"
 fi
 
-# first-run defaults: borderless fullscreen at the display's native resolution
+# first-run defaults: borderless fullscreen at the display's native resolution,
+# widescreen view filling the display with a centred 4:3 HUD
 # (F11 toggles windowed; Esc quits)
 if [ ! -f "$SUP/ac5_settings.ini" ]; then
     cat > "$SUP/ac5_settings.ini" <<'INI'
@@ -114,6 +115,8 @@ anisotropy = 16
 [display]
 window_mode = 1
 aspect = 1
+widescreen = 1
+hud_layout = 1
 present_mode = 1
 
 [keyboard]
@@ -151,7 +154,7 @@ export PS2_SETTINGS_FILE="$SUP/ac5_settings.ini"
 export PS2_SAVE_DIR="$SUP/saves"
 export PS2_MOD_DIR="$SUP/mods"
 cd "$SUP"
-exec "$HERE/ac5-bin" --data "$RES/data" --disc "$DISC" --watchdog 0 2> "$SUP/last_run.log"
+exec "$HERE/ac5-bin" --data "$RES/data" --disc "$DISC" --watchdog 0 "$@" 2> "$SUP/last_run.log"
 EOF
 chmod +x "$APP/Contents/MacOS/Ace Combat 5"
 

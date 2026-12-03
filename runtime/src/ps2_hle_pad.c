@@ -245,7 +245,7 @@ void hle_scePad2GetState(ps2_ctx *ctx) {
 static int pad_autoplay;
 void ps2_pad_autoplay(int on) { pad_autoplay = on; }
 
-#define PAD_SCRIPT_MAX 32
+#define PAD_SCRIPT_MAX 128
 static struct { u64 field; u16 mask; } pad_script[PAD_SCRIPT_MAX];
 static unsigned pad_script_n;
 static int pad_script_parsed;

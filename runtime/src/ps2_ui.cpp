@@ -371,8 +371,8 @@ const char *const ASPECTS[] = {
 void aspect_controls() {
     if (ImGui::Combo("Aspect ratio", &ps2_cfg.aspect, ASPECTS, 5)) changed(0);
     help("The shape of the picture inside the window. Auto keeps the PS2's 4:3 picture "
-         "undistorted and becomes 16:9 when the widescreen patch is on. Stretch fills the "
-         "window whatever its shape, which is how the runtime always behaved.");
+         "undistorted, and with the widescreen view on it fills the window's own shape. "
+         "Stretch fills the window whatever its shape, which is how the runtime always behaved.");
     env_note("PS2_ASPECT", "overrides the aspect ratio");
     if (ps2_cfg.aspect == PS2_ASPECT_CUSTOM
         && ImGui::SliderFloat("Custom ratio", &ps2_cfg.aspect_custom, 1.0f, 3.0f, "%.3f : 1"))
@@ -381,14 +381,15 @@ void aspect_controls() {
 
 void widescreen_control() {
     bool ws = ps2_cfg.widescreen != 0;
-    if (ImGui::Checkbox("Widescreen (16:9)", &ws)) {
+    if (ImGui::Checkbox("Widescreen view", &ws)) {
         ps2_cfg.widescreen = ws;
         if (ws && ps2_cfg.aspect == PS2_ASPECT_4_3) ps2_cfg.aspect = PS2_ASPECT_AUTO;
         changed(0);
     }
-    help("Applies the 16:9 patch from PCSX2's patch database (by nemesis2000) to the game's "
-         "own camera, so the 3D view really is wider instead of stretched. Use Auto or 16:9 "
-         "aspect with it.");
+    help("Widens the 3D view to the shape of the picture (16:9, 16:10, ultrawide...) instead "
+         "of stretching the 4:3 image: the game's camera shows the extra width, and the "
+         "renderer keeps the vertical view as it was. With the centred HUD, menus and movies "
+         "stay 4:3. Use Auto aspect with it.");
     if (ws) {
         static const char *const HUD_LAYOUTS[] = { "Stretched with the picture",
                                                    "4:3 in the centre" };

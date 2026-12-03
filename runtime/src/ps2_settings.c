@@ -1,5 +1,6 @@
 #include "ps2_runtime.h"
 #include "ps2_settings.h"
+#include "ps2_vk.h"
 
 #include <SDL3/SDL.h>
 #include <math.h>
@@ -269,10 +270,10 @@ static const cfg_field fields[] = {
     FI("display", "fullscreen_width", fs_w, "exclusive fullscreen; 0 = desktop resolution"),
     FI("display", "fullscreen_height", fs_h, ""),
     FF("display", "fullscreen_refresh", fs_hz, "Hz; 0 = desktop refresh rate"),
-    FI("display", "aspect", aspect, "0 stretch to window, 1 auto (4:3, 16:9 with widescreen), 2 4:3, 3 16:9, 4 custom"),
+    FI("display", "aspect", aspect, "0 stretch to window, 1 auto (4:3; the window's shape with widescreen), 2 4:3, 3 16:9, 4 custom"),
     FF("display", "aspect_custom", aspect_custom, "width / height"),
     FI("display", "integer_scale", integer_scale, "1 whole-number scaling only"),
-    FI("display", "widescreen", widescreen, "1 apply the 16:9 game patch"),
+    FI("display", "widescreen", widescreen, "1 widen the 3D view to the picture's shape"),
     FI("display", "hud_layout", hud_layout, "with widescreen: 0 stretch the HUD with the picture, 1 keep it 4:3 in the centre"),
     FI("display", "present_mode", present_mode, "0 mailbox, 1 vsync (fifo), 2 immediate, 3 adaptive vsync"),
     FI("display", "fps_limit", fps_limit, "0 off"),
@@ -433,24 +434,94 @@ void ps2_settings_touch(int dirty) {
 
 int ps2_settings_take_dirty(void) { return atomic_exchange(&cfg_dirty, 0); }
 
-static const u32 ws_addr[2]  = { 0x00440828u, 0x0044082Cu };
-static const u32 ws_orig[2]  = { 0x440315C2u, 0x441013D7u };
-static const u32 ws_patch[2] = { 0x43D638F3u, 0x43EB7385u };
+/* Widescreen.  The mission camera takes one projection scale, a float at
+ * 0x440830 (571.26 in the shipped game) that sets the x and the y zoom
+ * together.  Scaling it by (4:3 / display aspect) shows the extra width the wide
+ * picture has room for; the renderer then stretches the 3D layer vertically by
+ * ps2_ws_ky = 1 / that factor, which restores the original vertical field of view
+ * and leaves the world undistorted. */
+#define WS_ADDR   0x00440830u
+#define WS_STOCK  0x440ED0A3u
+
+float ps2_ws_ky = 1.0f;
+extern u32 ps2_gs_frame_count;
+static u32 ws_last = WS_STOCK;
+static volatile u32 ws_cam_stamp = 0;
+static volatile int ws_cam_seen;
+
+/* The mission camera builder (0015CCB8) takes the patched scale unless the
+ * game has bit 3 of its view flags set.  Each call stamps the frame, so the
+ * renderer knows when a picture was built with the narrowed projection and
+ * when it is a menu, a movie or another screen that must stay 4:3. */
+int ps2_ws_cam_hook(ps2_ctx *ctx, void *user) {
+    u32 base = 0x000A0000u + ctx->r[4].uw[0];
+    (void)user;
+    if ((ps2_r32(base - 0x3F64u) & 8u) == 0u) {
+        ws_cam_stamp = ps2_gs_frame_count;
+        ws_cam_seen = 1;
+    }
+    return 0;
+}
+
+/* 1 while the picture being built uses the widescreen projection */
+int ps2_ws_world(void) {
+    return ws_cam_seen && (u32)(ps2_gs_frame_count - ws_cam_stamp) <= 30u;
+}
 
 void ps2_settings_apply_game_patches(void) {
     static int logged = -1;
+    float k = 1.0f;
     if (!ps2_ram) return;
-    for (int i = 0; i < 2; i++) {
-        u32 cur = ps2_r32(ws_addr[i]);
-        if (ps2_cfg.widescreen) {
-            if (cur == ws_orig[i]) ps2_w32(ws_addr[i], ws_patch[i]);
-        } else if (cur == ws_patch[i]) {
-            ps2_w32(ws_addr[i], ws_orig[i]);
+    {   /* debugging aids: PS2_WS_SCAN=<frame> lists every copy of the mission's
+         * projection scale in RAM; PS2_WS_POKE="addr:hexword ..." pokes words */
+        static long scan_at = -2;
+        static const char *poke;
+        if (scan_at == -2) {
+            const char *e = getenv("PS2_WS_SCAN");
+            scan_at = e ? atol(e) : -1;
+            poke = getenv("PS2_WS_POKE");
+        }
+        if (scan_at >= 0 && ps2_gs_frame_count == (u32)scan_at) {
+            for (u32 a = 0; a + 4u <= PS2_RAM_SIZE; a += 4u)
+                if (ps2_r32(a) == WS_STOCK)
+                    ps2_log("settings: scale copy at %08X (+10C %08X, +110 %08X, +114 %08X)",
+                            a, ps2_r32(a), ps2_r32(a + 4u), ps2_r32(a + 8u));
+            scan_at = -1;
+        }
+        if (poke && *poke) {
+            const char *p = poke;
+            while (*p) {
+                char *end;
+                unsigned long a = strtoul(p, &end, 16);
+                if (end == p || *end != ':') break;
+                p = end + 1;
+                unsigned long w = strtoul(p, &end, 16);
+                ps2_w32((u32)a, (u32)w);
+                p = *end ? end + 1 : end;
+            }
         }
     }
-    if (logged != ps2_cfg.widescreen) {
-        logged = ps2_cfg.widescreen;
-        ps2_log("settings: widescreen patch %s", logged ? "on" : "off");
+    if (ps2_cfg.widescreen && ps2_vk_display_aspect > 4.0f / 3.0f + 0.01f) {
+        k = (4.0f / 3.0f) / ps2_vk_display_aspect;
+        if (k < 0.4f) k = 0.4f;
+    }
+    {   u32 cur = ps2_r32(WS_ADDR), want = WS_STOCK;
+        float stock;
+        memcpy(&stock, &want, 4);
+        stock *= k;
+        memcpy(&want, &stock, 4);
+        /* only ever overwrite the stock value or our own last write, so a mod
+         * or another patch that changes the word is left alone */
+        if (cur == WS_STOCK || cur == ws_last) {
+            if (cur != want) ps2_w32(WS_ADDR, want);
+            ws_last = want;
+        }
+    }
+    ps2_ws_ky = 1.0f / k;
+    if (logged != (k < 1.0f)) {
+        logged = (k < 1.0f);
+        ps2_log("settings: widescreen view %s (3D zoom x%.3f, vertical restore x%.3f)",
+                logged ? "on" : "off", k, ps2_ws_ky);
     }
 }
 

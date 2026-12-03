@@ -53,7 +53,8 @@ void main() {
     float w = s.w;
 
     float X = (s.x + (0.5 - k.xoff) * w) * pc.inv_size.x - w;
-    float Y = (s.y + (0.5 - k.yoff) * w) * pc.inv_size.y - w;
+    float ky = k.pad0 > 0.0 ? k.pad0 : 1.0;   // widescreen: restores the vertical zoom
+    float Y = ((s.y + (0.5 - k.yoff) * w) * pc.inv_size.y - w) * ky;
     float zlim = min(16777215.0, k.zmax);
     float Z = min(max(s.z * k.zscale, 0.0), zlim * max(w, 0.0)) / k.zmax;
     gl_Position = vec4(X, Y, Z, w);
@@ -84,7 +85,7 @@ void main() {
         float zg = clamp(floor(floor(c.z * 16.0) / 8.0), k.p[0].z, zlim);
         gl_Position = c.z > 0.0
             ? vec4((corner.x + 0.5 - k.xoff) * pc.inv_size.x - 1.0,
-                   (corner.y + 0.5 - k.yoff) * pc.inv_size.y - 1.0, zg / k.zmax, 1.0)
+                   ((corner.y + 0.5 - k.yoff) * pc.inv_size.y - 1.0) * ky, zg / k.zmax, 1.0)
             : vec4(2.0, 2.0, 2.0, 1.0);
         gl_ClipDistance[0] = 1.0;
         v_stq = vec3(in_uv.xy, 1.0);

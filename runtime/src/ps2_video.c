@@ -3794,7 +3794,10 @@ static void present_frame(VkCommandBuffer cmd, u32 image_index) {
         if (override_a > 0.0f) aspect_src = override_a;
         else switch (ps2_cfg.aspect) {
         case PS2_ASPECT_AUTO:
-            aspect_src = ps2_cfg.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
+            /* the widescreen view fills the window, up to 32:9 */
+            aspect_src = !ps2_cfg.widescreen ? 4.0f / 3.0f
+                       : aspect_dst < 4.0f / 3.0f ? 4.0f / 3.0f
+                       : aspect_dst > 3.6f ? 3.6f : aspect_dst;
             break;
         case PS2_ASPECT_4_3:    aspect_src = 4.0f / 3.0f; break;
         case PS2_ASPECT_16_9:   aspect_src = 16.0f / 9.0f; break;
@@ -3802,9 +3805,14 @@ static void present_frame(VkCommandBuffer cmd, u32 image_index) {
         default: break;
         }
     }
+    ps2_vk_display_aspect = aspect_src;     /* what the 3D picture is built for */
+    /* with the widescreen view and a centred HUD, anything that is not the
+     * widened 3D picture (menus, movies, load screens) stays 4:3 */
+    if (ps2_cfg.widescreen && ps2_cfg.hud_layout == PS2_HUD_CENTERED
+        && !ps2_ws_world() && aspect_src > 4.0f / 3.0f)
+        aspect_src = 4.0f / 3.0f;
     float scale_x = 1.0f, scale_y = 1.0f;
     int letterboxed;
-    ps2_vk_display_aspect = aspect_src;
 
     if (aspect_dst > aspect_src) scale_x = aspect_src / aspect_dst;
     else                          scale_y = aspect_dst / aspect_src;
@@ -4891,6 +4899,7 @@ void ps2_vk_draw_mesh_topo(const ps2_vk_state *st, const ps2_vk_mesh_block *b,
     if (ps2_vk_before_record) ps2_vk_before_record();
     if (a->nblocks >= MESH_MAX_BLOCKS) { stat_mesh_overflow++; return; }
     a->blocks[a->nblocks] = *b;
+    a->blocks[a->nblocks].pad0 = ps2_ws_world() ? ps2_ws_ky : 1.0f;
     rec_mesh_pending.vbase = vbase;
     rec_mesh_pending.ifirst = ifirst;
     rec_mesh_pending.icount = n_indices;
