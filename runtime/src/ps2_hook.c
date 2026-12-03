@@ -11,6 +11,23 @@
 #include <errno.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#elif defined(__APPLE__) && defined(__aarch64__)
+#include <errno.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include <mach/mach.h>
+#include <mach/vm_map.h>
+#include <libkern/OSCacheControl.h>
+#endif
+
+/* How many bytes of no-ops -fpatchable-function-entry=8 leaves at the top of
+ * every generated function: 8 one-byte nops on x86-64, 8 four-byte nops on
+ * arm64.  The original body starts right after them. */
+#if defined(__APPLE__) && defined(__aarch64__)
+#define HOOK_ARM64       1
+#define HOOK_SLED_BYTES  32
+#else
+#define HOOK_SLED_BYTES  8
 #endif
 
 #define HOOK_MAX_CHAIN   8
@@ -93,6 +110,31 @@ __asm__(
     ".size ps2_hook_thunk, .-ps2_hook_thunk\n");
 void ps2_hook_thunk(void);
 #define HOOK_SUPPORTED 1
+#elif defined(__APPLE__) && defined(__aarch64__)
+/* Entered from a function's patched sled with x0 = ctx, w16 = site id and
+ * x30 = the caller's return address.  Calls ps2_hook_enter(id, ctx); if it
+ * returns an address, tail-jump there (the original body, with x0 and x30
+ * exactly as they were); if it returns NULL the body was replaced, so return
+ * to the caller. */
+__asm__(
+    ".text\n"
+    ".globl _ps2_hook_thunk\n"
+    ".p2align 2\n"
+    "_ps2_hook_thunk:\n"
+    "    stp   x29, x30, [sp, #-32]!\n"
+    "    mov   x29, sp\n"
+    "    str   x0, [sp, #16]\n"
+    "    mov   x1, x0\n"
+    "    mov   w0, w16\n"
+    "    bl    _ps2_hook_enter\n"
+    "    mov   x16, x0\n"
+    "    ldr   x0, [sp, #16]\n"
+    "    ldp   x29, x30, [sp], #32\n"
+    "    cbz   x16, 1f\n"
+    "    br    x16\n"
+    "1:  ret\n");
+void ps2_hook_thunk(void);
+#define HOOK_SUPPORTED 1
 #else
 #define HOOK_SUPPORTED 0
 #endif
@@ -127,7 +169,7 @@ void *ps2_hook_enter(u32 id, ps2_ctx *ctx) {
             if (rep(ctx, rep_user)) return NULL;
             s->declined++;
         }
-        return s->host + 8;
+        return s->host + HOOK_SLED_BYTES;
     }
     {
         hook_frame fr;
@@ -139,7 +181,7 @@ void *ps2_hook_enter(u32 id, ps2_ctx *ctx) {
         call_depth++;
         if (!rep || !rep(ctx, rep_user)) {
             if (rep) s->declined++;
-            ((ps2_fn)(void *)(s->host + 8))(ctx);
+            ((ps2_fn)(void *)(s->host + HOOK_SLED_BYTES))(ctx);
         }
         cur_frame = &fr;
         for (unsigned i = 0; i < n; i++) chain[i].fn(ctx, chain[i].user);
@@ -204,7 +246,7 @@ static int may_patch(const char *what, u32 addr, const char *owner) {
     return 0;
 }
 
-#if HOOK_SUPPORTED && !defined(_WIN32)
+#if HOOK_SUPPORTED && !defined(_WIN32) && !defined(HOOK_ARM64)
 static u8 *alloc_near(void *anchor, unsigned bytes) {
     const uintptr_t gran = 0x10000u;
     uintptr_t base = (uintptr_t)anchor & ~(gran - 1u);
@@ -230,7 +272,7 @@ static int code_protect(u8 *at, unsigned bytes, int writable) {
     return mprotect((void *)lo, hi - lo,
                     PROT_READ | PROT_EXEC | (writable ? PROT_WRITE : 0));
 }
-#elif HOOK_SUPPORTED
+#elif HOOK_SUPPORTED && !defined(HOOK_ARM64)
 static u8 *alloc_near(void *anchor, unsigned bytes) {
     SYSTEM_INFO si;
     uintptr_t base, gran;
@@ -267,7 +309,11 @@ int ps2_hook_init(void) {
         return -1;
     }
     sites = (hook_site *)calloc(HOOK_MAX_SITES, sizeof *sites);
+#ifdef HOOK_ARM64
+    stub_pool = (u8 *)1;   /* the trampoline lives in the sled itself */
+#else
     stub_pool = alloc_near((void *)ps2_func_table[0].fn, STUB_POOL_BYTES);
+#endif
     if (!sites || !stub_pool) {
         ps2_log("hook: no executable memory within reach of the code; "
                 "detours are unavailable");
@@ -278,7 +324,81 @@ int ps2_hook_init(void) {
 #endif
 }
 
-#if HOOK_SUPPORTED
+#ifdef HOOK_ARM64
+#define A64_NOP 0xD503201Fu
+
+static int sled_ok(const u8 *p) {
+    for (unsigned i = 0; i < HOOK_SLED_BYTES / 4u; i++) {
+        u32 w;
+        memcpy(&w, p + 4u * i, 4);
+        if (w != A64_NOP) return 0;
+    }
+    return 1;
+}
+
+/* Generated code is signed and mapped read+execute, and Apple Silicon never
+ * lets a page be writable and executable at once.  vm_protect with
+ * VM_PROT_COPY gives this process a private writable copy of the page; once
+ * the new words are in, the page goes back to read+execute and the
+ * instruction cache is flushed.  While a page is writable it cannot run, so
+ * the code doing the patching must not live on it, and no other thread may
+ * be executing generated code: only the thread that holds the EE does, and
+ * hooks can only be attached from that thread (may_patch).  The page range is
+ * checked against hook_poke itself before anything is changed. */
+static __attribute__((noinline)) int hook_poke(u8 *at, const u32 *words,
+                                               unsigned nwords) {
+    const uintptr_t page = (uintptr_t)getpagesize();
+    uintptr_t lo = (uintptr_t)at & ~(page - 1u);
+    uintptr_t hi = ((uintptr_t)at + 4u * nwords + page - 1u) & ~(page - 1u);
+    uintptr_t me = (uintptr_t)(void *)hook_poke;
+    kern_return_t kr;
+    if (me + 256u > lo && me < hi) {
+        errno = EBUSY;
+        return -1;
+    }
+    kr = vm_protect(mach_task_self(), (vm_address_t)lo, (vm_size_t)(hi - lo), 0,
+                    VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+    if (kr != KERN_SUCCESS) {
+        errno = EACCES;
+        return -1;
+    }
+    memcpy(at, words, 4u * nwords);
+    if (mprotect((void *)lo, hi - lo, PROT_READ | PROT_EXEC) != 0) {
+        /* the page cannot run any more: nothing sensible can follow */
+        ps2_fatal("hook: cannot make patched code executable again (%s)",
+                  strerror(errno));
+    }
+    sys_icache_invalidate(at, 4u * nwords);
+    return 0;
+}
+
+static int write_detour(hook_site *s) {
+    unsigned id = (unsigned)(s - sites);
+    u32 w[5];
+    u64 thunk = (u64)(uintptr_t)(void *)ps2_hook_thunk;
+
+    if (s->patched) return 0;
+    if (!sled_ok(s->host)) {
+        ps2_log("hook: %08X does not begin with a patch sled -- this exe was "
+                "built with PS2_HOOK_ENTRIES=OFF, so hooks are refused",
+                s->guest);
+        return -1;
+    }
+    /* movz w16, #id ; ldr x17, [pc + 8] ; br x17 ; .quad ps2_hook_thunk */
+    w[0] = 0x52800010u | (id << 5);
+    w[1] = 0x58000051u;
+    w[2] = 0xD61F0220u;
+    w[3] = (u32)thunk;
+    w[4] = (u32)(thunk >> 32);
+    if (hook_poke(s->host, w, 5) != 0) {
+        ps2_log("hook: cannot patch %08X (%s)", s->guest, strerror(errno));
+        return -1;
+    }
+    s->stub = NULL;
+    s->patched = 1;
+    return 0;
+}
+#elif HOOK_SUPPORTED
 static int sled_ok(const u8 *p) {
     static const struct { u8 len, nsig; u8 sig[4]; } nops[] = {
         { 8, 4, { 0x0F, 0x1F, 0x84, 0x00 } },
@@ -467,7 +587,7 @@ void ps2_hook_call_original(u32 guest_addr, ps2_ctx *ctx) {
                 "function", guest_addr);
         return;
     }
-    ((ps2_fn)(void *)(s && s->patched ? host + 8 : host))(ctx);
+    ((ps2_fn)(void *)(s && s->patched ? host + HOOK_SLED_BYTES : host))(ctx);
 }
 
 int ps2_hook_redirect(u32 from_guest, u32 to_guest, int priority,
