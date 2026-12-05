@@ -105,7 +105,7 @@ fi
 
 # first-run defaults: borderless fullscreen at the display's native resolution,
 # widescreen view filling the display with a centred 4:3 HUD
-# (F11 toggles windowed; Esc quits)
+# (F11 toggles windowed; Esc asks before quitting)
 if [ ! -f "$SUP/ac5_settings.ini" ]; then
     cat > "$SUP/ac5_settings.ini" <<'INI'
 [graphics]

@@ -4493,9 +4493,40 @@ static void settings_service(void) {
     }
 }
 
+/* debug: PS2_TEST_KEY="frame:ESC frame:RETURN ..." injects key presses */
+static void test_keys(void) {
+    static int parsed, n;
+    static struct { u64 frame; SDL_Keycode key; int done; } k[8];
+    if (!parsed) {
+        const char *env = getenv("PS2_TEST_KEY");
+        parsed = 1;
+        while (env && *env && n < 8) {
+            char *end;
+            u64 f = strtoull(env, &end, 0);
+            if (end == env || *end != ':') break;
+            env = end + 1;
+            k[n].frame = f;
+            k[n].key = !strncmp(env, "RETURN", 6) ? SDLK_RETURN : SDLK_ESCAPE;
+            n++;
+            while (*env && *env != ' ') env++;
+            while (*env == ' ') env++;
+        }
+    }
+    for (int i = 0; i < n; i++)
+        if (!k[i].done && stat_frames >= k[i].frame) {
+            SDL_Event ev;
+            SDL_zero(ev);
+            ev.type = SDL_EVENT_KEY_DOWN;
+            ev.key.key = k[i].key;
+            SDL_PushEvent(&ev);
+            k[i].done = 1;
+        }
+}
+
 static void pump_events(void) {
     SDL_Event e;
     test_render_stall();
+    test_keys();
     while (SDL_PollEvent(&e)) {
         if (ps2_ui_event(&e)) continue;
         switch (e.type) {
