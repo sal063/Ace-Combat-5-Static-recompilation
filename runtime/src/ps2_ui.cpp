@@ -17,6 +17,7 @@ extern "C" void ps2_log(const char *fmt, ...);
 namespace {
 
 bool g_init, g_visible;
+bool g_confirm_quit;   /* Esc pressed: asking before the game exits */
 SDL_Window *g_window;
 float g_max_aniso;
 float g_dpi = 1.0f;
@@ -371,8 +372,8 @@ const char *const ASPECTS[] = {
 void aspect_controls() {
     if (ImGui::Combo("Aspect ratio", &ps2_cfg.aspect, ASPECTS, 5)) changed(0);
     help("The shape of the picture inside the window. Auto keeps the PS2's 4:3 picture "
-         "undistorted and becomes 16:9 when the widescreen patch is on. Stretch fills the "
-         "window whatever its shape, which is how the runtime always behaved.");
+         "undistorted, and with the widescreen view on it fills the window's own shape. "
+         "Stretch fills the window whatever its shape, which is how the runtime always behaved.");
     env_note("PS2_ASPECT", "overrides the aspect ratio");
     if (ps2_cfg.aspect == PS2_ASPECT_CUSTOM
         && ImGui::SliderFloat("Custom ratio", &ps2_cfg.aspect_custom, 1.0f, 3.0f, "%.3f : 1"))
@@ -381,14 +382,15 @@ void aspect_controls() {
 
 void widescreen_control() {
     bool ws = ps2_cfg.widescreen != 0;
-    if (ImGui::Checkbox("Widescreen (16:9)", &ws)) {
+    if (ImGui::Checkbox("Widescreen view", &ws)) {
         ps2_cfg.widescreen = ws;
         if (ws && ps2_cfg.aspect == PS2_ASPECT_4_3) ps2_cfg.aspect = PS2_ASPECT_AUTO;
         changed(0);
     }
-    help("Applies the 16:9 patch from PCSX2's patch database (by nemesis2000) to the game's "
-         "own camera, so the 3D view really is wider instead of stretched. Use Auto or 16:9 "
-         "aspect with it.");
+    help("Widens the 3D view to the shape of the picture (16:9, 16:10, ultrawide...) instead "
+         "of stretching the 4:3 image: the game's camera shows the extra width, and the "
+         "renderer keeps the vertical view as it was. With the centred HUD, menus and movies "
+         "stay 4:3. Use Auto aspect with it.");
     if (ws) {
         static const char *const HUD_LAYOUTS[] = { "Stretched with the picture",
                                                    "4:3 in the centre" };
@@ -937,11 +939,69 @@ void ps2_ui_set_visible(int on) {
 }
 
 int ps2_ui_blocks_game_input(void) {
-    return g_init && g_visible && ps2_cfg.block_input_in_menu;
+    return g_init && ((g_visible && ps2_cfg.block_input_in_menu) || g_confirm_quit);
+}
+
+static void confirm_quit_set(bool on) {
+    ImGuiIO &io = ImGui::GetIO();
+    if (g_confirm_quit == on) return;
+    g_confirm_quit = on;
+    io.ClearEventsQueue();
+    io.ClearInputKeys();
+    if (on) {
+        io.ConfigFlags &= ~ImGuiConfigFlags_NoMouseCursorChange;
+        SDL_ShowCursor();
+    } else if (!g_visible) {
+        io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
+    }
+}
+
+static void confirm_quit_go(void) {
+    SDL_Event q;
+    SDL_zero(q);
+    q.type = SDL_EVENT_QUIT;
+    SDL_PushEvent(&q);
+    g_confirm_quit = false;
+}
+
+static void draw_confirm_quit(void) {
+    ImGuiIO &io = ImGui::GetIO();
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f),
+                            ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowBgAlpha(0.92f);
+    if (ImGui::Begin("Quit Ace Combat 5?", nullptr,
+                     ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                     ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize |
+                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav)) {
+        ImGui::TextUnformatted("Quit the game?");
+        ImGui::TextDisabled("Progress since your last save is lost.");
+        ImGui::Spacing();
+        if (ImGui::Button("Quit  (Return)")) confirm_quit_go();
+        ImGui::SameLine();
+        if (ImGui::Button("Keep playing  (Esc)")) confirm_quit_set(false);
+    }
+    ImGui::End();
 }
 
 int ps2_ui_event(const SDL_Event *e) {
     if (!g_init) return 0;
+    if (g_confirm_quit) {
+        if (e->type == SDL_EVENT_KEY_DOWN) {
+            if (!e->key.repeat) {
+                if (e->key.key == SDLK_ESCAPE || e->key.key == SDLK_N) confirm_quit_set(false);
+                else if (e->key.key == SDLK_RETURN || e->key.key == SDLK_Y) confirm_quit_go();
+            }
+            return 1;
+        }
+        if (e->type == SDL_EVENT_KEY_UP) return 1;
+        ImGui_ImplSDL3_ProcessEvent(e);
+        return 0;
+    }
+    if (e->type == SDL_EVENT_KEY_DOWN && e->key.key == SDLK_ESCAPE && !e->key.repeat
+        && !g_visible && g_cap == CAP_NONE) {
+        confirm_quit_set(true);
+        return 1;
+    }
     if (e->type == SDL_EVENT_KEY_DOWN && e->key.key == SDLK_F4 && !e->key.repeat) {
         ps2_ui_set_visible(!g_visible);
         return 1;
@@ -961,7 +1021,7 @@ int ps2_ui_event(const SDL_Event *e) {
 }
 
 void ps2_ui_draw(VkCommandBuffer cmd) {
-    if (!g_init || (!g_visible && !ps2_cfg.show_fps)) return;
+    if (!g_init || (!g_visible && !g_confirm_quit && !ps2_cfg.show_fps)) return;
     ImGuiIO &io = ImGui::GetIO();
     if (g_cap == CAP_PAD) io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
     else io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
@@ -976,6 +1036,7 @@ void ps2_ui_draw(VkCommandBuffer cmd) {
         draw_menu();
         draw_capture_popup();
     }
+    if (g_confirm_quit) draw_confirm_quit();
     ImGui::Render();
     ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
 }
