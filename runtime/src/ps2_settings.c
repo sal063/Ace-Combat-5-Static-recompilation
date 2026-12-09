@@ -176,6 +176,7 @@ void ps2_settings_defaults(ps2_settings *s) {
     s->window_mode = PS2_WIN_WINDOWED;
     s->fullscreen_type = PS2_WIN_BORDERLESS;
     s->window_w = 1280;
+    s->debug_views = 0;
     s->window_h = 896;
     s->aspect = PS2_ASPECT_STRETCH;
     s->aspect_custom = 16.0f / 9.0f;
@@ -210,6 +211,7 @@ static void sanitize(ps2_settings *s) {
     s->contrast = clampf(s->contrast, 0.5f, 1.5f);
     s->gamma = clampf(s->gamma, 0.5f, 2.0f);
     s->saturation = clampf(s->saturation, 0.0f, 2.0f);
+    s->debug_views = s->debug_views != 0;
     s->window_mode = clampi(s->window_mode, 0, 2);
     if (s->fullscreen_type != PS2_WIN_EXCLUSIVE) s->fullscreen_type = PS2_WIN_BORDERLESS;
     s->window_w = clampi(s->window_w, 320, 16384);
@@ -278,6 +280,7 @@ static const cfg_field fields[] = {
     FI("display", "fps_limit", fps_limit, "0 off"),
     FI("display", "show_fps", show_fps, "1 on"),
     FF("display", "menu_scale", ui_scale, "0.5..3"),
+    FI("input", "debug_views", debug_views, "1 F2 and F3 cycle the debugging depth views"),
     FI("input", "block_game_input_in_menu", block_input_in_menu, "1 on"),
     FF("analog", "deadzone", deadzone, "PCSX2 Analog Deadzone, both sticks, 0..1"),
     FF("analog", "axis_scale", axis_scale, "PCSX2 Analog Sensitivity, 0.01..2 (default 1.33)"),

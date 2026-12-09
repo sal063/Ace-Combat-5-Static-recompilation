@@ -42,6 +42,7 @@ typedef struct ps2_settings {
     int   fxaa;
     float sharpen;
     int   scale_filter;
+    int   debug_views;   /* 1: F2 and F3 cycle the depth views */
     float brightness;
     float contrast;
     float gamma;

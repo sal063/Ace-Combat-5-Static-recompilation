@@ -668,6 +668,12 @@ void tab_keyboard() {
         changed(0);
     }
     binding_table(false);
+
+    ImGui::SeparatorText("Troubleshooting");
+    bool dv = ps2_cfg.debug_views != 0;
+    if (ImGui::Checkbox("Cycle debug views (F2 and F3)", &dv)) { ps2_cfg.debug_views = dv; changed(0); }
+    ImGui::SetItemTooltip("Depth views for debugging: F3 cycles off, grey, and bands, and F2 picks the "
+                          "buffer. Off by default.");
 }
 
 void tab_controller() {

@@ -87,6 +87,24 @@ void main() {
         out_color = vec4(texture(src, uv).rgb, 1.0);
         return;
     }
+    if (pc.grade.w > 1.5) {
+        /* Depth view: src is a depth image.  0 = nothing drawn (cleared),
+         * larger = nearer.  The scale is logarithmic because PS2 depth values
+         * crowd near zero once normalised. */
+        ivec2 p = ivec2(clamp(uv, vec2(0.0), vec2(1.0)) * (size - 1.0));
+        float d = texelFetch(src, p, 0).r;
+        if (d <= 0.0) {
+            out_color = vec4(0.05, 0.05, 0.25, 1.0);
+            return;
+        }
+        float l = log2(d);                      /* about -32 .. 0 */
+        if (pc.grade.w < 2.5)
+            /* AC Zero's scene lies around 2^-16 .. 2^-11. */
+            out_color = vec4(vec3(clamp((l + 20.0) / 11.0, 0.03, 1.0)), 1.0);
+        else
+            out_color = vec4(fract(l), fract(l * 4.0), fract(l * 16.0), 1.0);
+        return;
+    }
     texel = 1.0 / size;
     lo = (pc.bound.xy * pc.map.xy + pc.map.zw) + 0.5 * texel;
     hi = (pc.bound.zw * pc.map.xy + pc.map.zw) - 0.5 * texel;

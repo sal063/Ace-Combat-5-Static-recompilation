@@ -154,6 +154,7 @@ Other keys:
 - **F4** opens and closes the settings menu
 - **F11** or **Alt+Enter** toggles fullscreen
 - **Esc** quits, or closes the settings menu if it's open
+- **F2** and **F3** are depth views for debugging: F3 cycles off, grey, and bands, and F2 picks which buffer is shown. They are off unless you tick **Cycle debug views** in the Keyboard tab or set `debug_views = 1` under `[input]` in the settings file
 - **F6 to F10** are debugging hotkeys (captures and state dumps), you can ignore them
 
 ## Mods

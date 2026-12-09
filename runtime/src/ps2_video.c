@@ -412,6 +412,28 @@ typedef struct {
 
 typedef struct { float map[4]; float bound[4]; float opts[4]; float grade[4]; } present_push;
 
+/* Debug view of scene depth (F3 cycles, F2 picks the buffer; PS2_DEPTH_VIEW=1|2
+ * starts in a mode).  Values match what present.frag reads from grade.w. */
+enum { DEPTH_VIEW_OFF, DEPTH_VIEW_GREY, DEPTH_VIEW_BANDS, DEPTH_VIEW_MODES };
+static int depth_view_mode = -1;
+static int depth_view_pick = -1;      /* target slot, or -1 to choose */
+static u32 depth_view_auto;           /* depth target the 3D scene used most */
+
+static int depth_view(void) {
+    static int allowed;
+    if (allowed && !ps2_cfg.debug_views) {   /* switched off: drop the view */
+        depth_view_mode = DEPTH_VIEW_OFF;
+        depth_view_pick = -1;
+    }
+    allowed = ps2_cfg.debug_views;
+    if (depth_view_mode < 0) {
+        const char *e = getenv("PS2_DEPTH_VIEW");
+        int v = e ? atoi(e) : 0;
+        depth_view_mode = v > 0 && v < DEPTH_VIEW_MODES ? v : DEPTH_VIEW_OFF;
+    }
+    return depth_view_mode;
+}
+
 #define VKCHK(x) do { VkResult _r = (x); if (_r != VK_SUCCESS) { \
     ps2_log("vk: %s failed (%d) at %s:%d", #x, (int)_r, __FILE__, __LINE__); \
     return -1; } } while (0)
@@ -2940,6 +2962,23 @@ static void ov_bbox(const vk_draw *d, s32 *x0, s32 *y0, s32 *x1, s32 *y1) {
     if (*y1 >= OV_CH) *y1 = OV_CH - 1;
 }
 
+/* A full-screen rectangle that writes a non-zero depth with the test set to
+ * ALWAYS.  AC Zero ends a mission frame with one (depth 1.0), which would
+ * hide the scene's depth.  A clear to 0 is not a wipe. */
+static int depth_wipe(const vk_draw *d) {
+    float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f, z = 0.0f;
+    if (d->native == PS2_VK_NATIVE_MESH || d->count > 12u) return 0;
+    for (u32 k = 0; k < d->count; k++) {
+        const ps2_vk_vertex *v = &rep_verts[d->first + k];
+        if (v->x < x0) x0 = v->x;
+        if (v->x > x1) x1 = v->x;
+        if (v->y < y0) y0 = v->y;
+        if (v->y > y1) y1 = v->y;
+        if (v->z > z) z = v->z;
+    }
+    return z > 0.0f && x0 <= 1.0f && y0 <= 1.0f && x1 >= 500.0f && y1 >= 440.0f;
+}
+
 static int ov_colourless(const vk_draw *d) {
     if (!((d->depth >> 3) & 1u)) return 1;
     if ((d->blend & 0x1FFu) == 0x144u && d->tex == 0xFFFF && !d->tex_rt
@@ -3455,11 +3494,26 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
 
     if (ov_enabled()) ov_scan();
 
+    if (depth_view()) {
+        /* Depth writes with a real test (GEQUAL or GREATER) are geometry;
+         * clears use ALWAYS.  Keep the last answer on frames with none. */
+        u64 votes[RT_SLOTS] = { 0 }, best = 0;
+        for (i = 0; i < rep_ndraws; i++) {
+            const vk_draw *v = &rep_draws[i];
+            u32 z = v->zrt < RT_SLOTS ? v->zrt : v->rt;
+            if (z < RT_SLOTS && ((v->depth >> 2) & 1u) && (v->depth & 3u) >= 2u)
+                votes[z] += v->count;
+        }
+        for (u32 z = 0; z < RT_SLOTS; z++)
+            if (votes[z] > best) { best = votes[z]; depth_view_auto = z; }
+    }
+
     select_target(cmd, &rts[0], &rts[0]);
     cur_rt = 0;
     cur_zrt = 0;
 
     vb = 0;
+    int depth_scene_seen = 0;
 
     for (i = 0; i < rep_ndraws; i++) {
         vk_draw *d = &rep_draws[i];
@@ -3471,6 +3525,11 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
         float bc[4];
         u32 zrt = d->zrt < RT_SLOTS && rts[d->zrt].created ? d->zrt : d->rt;
         u32 dkey = d->depth;
+        if (depth_view() && zrt == depth_view_auto && ((dkey >> 2) & 1u)) {
+            if ((dkey & 3u) >= 2u) depth_scene_seen = 1;
+            else if (depth_scene_seen && depth_wipe(d))
+                dkey &= ~(1u << 2);   /* keep the scene's depth for viewing */
+        }
         int want_clip = ((dkey >> 9) & 1u) && colclip_ok && !d->tex_self && !d->date;
 
         if (ov_on > 0) {
@@ -3797,6 +3856,24 @@ static void present_frame(VkCommandBuffer cmd, u32 image_index) {
                 VK_ACCESS_2_SHADER_READ_BIT);
         shown->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     }
+    vk_target *zshow = NULL;
+    if (depth_view()) {
+        u32 z = depth_view_pick >= 0 ? (u32)depth_view_pick : depth_view_auto;
+        if (z < RT_SLOTS && rts[z].created
+            && rts[z].dlayout != VK_IMAGE_LAYOUT_UNDEFINED) {
+            zshow = &rts[z];
+            if (zshow->dlayout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+                barrier(cmd, zshow->depth, VK_IMAGE_ASPECT_DEPTH_BIT,
+                        zshow->dlayout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT
+                        | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                        VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                        VK_ACCESS_2_SHADER_READ_BIT);
+                zshow->dlayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            }
+        }
+    }
     barrier(cmd, swap_images[image_index], VK_IMAGE_ASPECT_COLOR_BIT,
             VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, 0,
@@ -3854,6 +3931,7 @@ static void present_frame(VkCommandBuffer cmd, u32 image_index) {
                        || ps2_cfg.brightness != 0.0f || ps2_cfg.contrast != 1.0f
                        || ps2_cfg.gamma != 1.0f || ps2_cfg.saturation != 1.0f)
                     ? 1.0f : 0.0f;
+        if (zshow) pp.grade[3] = 1.0f + (float)depth_view();  /* 2 grey, 3 bands */
     }
 
     {
@@ -3880,7 +3958,8 @@ static void present_frame(VkCommandBuffer cmd, u32 image_index) {
     if (!present_blank) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, present_pipe);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                present_layout, 0, 1, &shown->set, 0, NULL);
+                                present_layout, 0, 1,
+                                zshow ? &zshow->dset : &shown->set, 0, NULL);
         vkCmdPushConstants(cmd, present_layout, VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof(pp), &pp);
         vkCmdDraw(cmd, 3, 1, 0, 0);
@@ -4497,6 +4576,19 @@ static void pump_events(void) {
                 ps2_log("capture: requested; the next field will be captured");
                 printf("[F9] capturing this screen...\n");
                 fflush(stdout);
+            }
+            if (e.key.key == SDLK_F3 && !e.key.repeat && ps2_cfg.debug_views) {
+                static const char *const n[] = { "off", "grey", "bands" };
+                depth_view();
+                depth_view_mode = (depth_view_mode + 1) % DEPTH_VIEW_MODES;
+                ps2_log("depth-view: %s", n[depth_view_mode]);
+            }
+            if (e.key.key == SDLK_F2 && !e.key.repeat && ps2_cfg.debug_views) {
+                do depth_view_pick++;
+                while (depth_view_pick < RT_SLOTS && !rts[depth_view_pick].created);
+                if (depth_view_pick >= RT_SLOTS) depth_view_pick = -1;
+                ps2_log("depth-view: buffer %d (-1 = choose; last chosen %u)",
+                        depth_view_pick, depth_view_auto);
             }
             if (e.key.key == SDLK_F6) {
                 int was = ps2_cap_active();
