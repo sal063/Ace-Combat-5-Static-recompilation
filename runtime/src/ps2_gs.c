@@ -1,4 +1,6 @@
 #include "ps2_texrep.h"
+#include "ps2_texseen.h"
+#include <SDL3/SDL_timer.h>
 #include "ps2_runtime.h"
 extern int ps2_gif_path;
 #include "ps2_vk.h"
@@ -1985,31 +1987,90 @@ static void tex_extent(u64 t0, u32 lod, u32 *tbp_io, u32 *tbw_io, u32 *tw_io,
     *tbp_io = tbp; *tbw_io = tbw; *tw_io = tw; *th_io = th;
 }
 
-/* Work out PCSX2's name for the texture about to be uploaded and, if a
- * replacement exists, write it over the decoded picture.  Mip levels, texture
- * regions and non-indexed formats other than CT32 are not handled. */
-static void texrep_try(u64 t0, u32 lod, u32 tw, u32 th, u32 *hash) {
-    u32 psm = (u32)((t0 >> 20) & 0x3Full);
-    u32 wl = (u32)((t0 >> 26) & 0xFull), hl = (u32)((t0 >> 30) & 0xFull);
-    u32 w = 1u << wl, h = 1u << hl;
-    u32 tbp = (u32)(t0 & 0x3FFFull) * 256u;
-    u32 tbw = (u32)((t0 >> 14) & 0x3Full) * 64u;
-    int indexed = psm == PSM_T8 || psm == PSM_T4 || psm == PSM_T8H
-                  || psm == PSM_T4HL || psm == PSM_T4HH;
-    static u8 *buf;
+/* PCSX2's name for the current texture, then the file replacing it.
+ *
+ * Two kinds of name are looked up.  A whole texture: its level 0, and when the
+ * game uses mipmaps, first all its levels hashed together as one.  A CLAMP
+ * region (used for terrain, 64x64 tiles in a streamed 512x512 page): level 0 of
+ * the region only, always as decoded rows, even where the game uses mipmaps.
+ * Both rules were found by matching names against a pack.
+ * CLAMP REGION_REPEAT, fixed mip levels, and non-indexed formats other than
+ * CT32 are not handled.
+ *
+ * A 64x64 8-bit region is also looked up by the second scheme: a hash of those
+ * 4096 index bytes alone (see ps2_texrep_lookup_terrain).
+ *
+ * Hashing reads the texture, so answers are kept until video memory under any
+ * hashed level or under the palette is written. */
+static int psm_is_indexed(u32 psm);
+#define TEXREP_MEMO_N 4096u
+#define TEXREP_LEVELS 7u
+
+typedef struct {
+    int id;                        /* the replacement, or -1 */
+    u32 full_w, full_h;            /* the size its file stands for */
+    u32 x, y;                      /* a region's corner in the texture */
+    u64 tex_hash, clut_hash;
+    s32 seen[3];                   /* rows of the seen-texture index, or -1 */
+} texrep_hit;
+
+static struct {
+    u64 t0, texclut, clampkey, mip1, mip2;
+    u32 mxl, seq, epoch, clo, chi, nlv;
+    struct { u32 tbp, tbw, lo, hi; } lv[TEXREP_LEVELS];
+    texrep_hit hit;
+    u64 fingerprint;               /* of a region's raw bytes and palette, or 0 */
+    int used;
+} texrep_memo[TEXREP_MEMO_N];
+
+/* For the report: names worked out (not answered from the memo), stale answers
+ * kept because the bytes had not changed, and the time both took. */
+static struct { u64 computed, regions, kept, ns; } st_naming;
+
+/* The game keeps writing the pages a ground tile and its palette lie in, mostly
+ * with what is not part of them.  Hashing the tile's raw 256-byte blocks and
+ * the palette is far cheaper than naming it again.  0 if the window is not made
+ * of whole blocks. */
+static u64 texrep_fingerprint(u32 tbp, u32 tbw, u32 psm, u32 x0, u32 y0,
+                              u32 w, u32 h, u32 entries) {
+    static u8 raw[64u * 256u + 1024u];
     gs_geom g;
-    ps2_texrep_name name;
     size_t n = 0;
-    if (lod || (!indexed && psm != 0u) || wl > 10u || hl > 10u
-        || !ps2_texrep_wanted()
-        || !ps2_texrep_wants(psm | (wl << 6) | (hl << 10)))
-        return;
-    if (!buf) buf = (u8 *)malloc((size_t)1024u * 1024u * 4u);
-    if (!buf) return;
-    if (!tbw) tbw = w;
+    if (psm != PSM_T8 && psm != PSM_T4) return 0;
     gs_psm_geom(psm, &g);
-    if ((psm == PSM_T8 || psm == PSM_T4 || psm == 0u) && w >= g.bw && h >= g.bh) {
-        /* The raw blocks, still arranged as in video memory. */
+    if (x0 % g.bw || y0 % g.bh || w % g.bw || h % g.bh
+        || (w / g.bw) * (h / g.bh) > 64u)
+        return 0;
+    u32 ppr = tbw / g.pw;
+    if (!ppr) ppr = 1;
+    for (u32 y = y0; y < y0 + h; y += g.bh)
+        for (u32 x = x0; x < x0 + w; x += g.bw) {
+            u32 page = (y / g.ph) * ppr + x / g.pw;
+            u32 block = g.tab[((y % g.ph) / g.bh) * g.tabcols
+                              + (x % g.pw) / g.bw];
+            u64 at = (u64)tbp + (u64)page * 8192u + (u64)block * 256u;
+            if (at + 256u > GS_VRAM_SIZE) return 0;
+            memcpy(raw + n, gs_vram + at, 256u);
+            n += 256u;
+        }
+    for (u32 e = 0; e < entries; e++, n += 4u) {
+        u32 c = clut_entry(e);
+        memcpy(raw + n, &c, 4u);
+    }
+    u64 f = ps2_texrep_hash(raw, n);
+    return f ? f : 1u;
+}
+
+/* Appends the w x h texels at x0,y0 of one level to buf, as PCSX2 hashes
+ * them: for a whole texture in a format that fills whole blocks, the raw, still
+ * swizzled 256-byte blocks; otherwise (`rows`, or a tiny texture) decoded rows,
+ * a byte per texel if indexed, else four.  Returns the new length, or 0. */
+static size_t texrep_gather(u32 tbp, u32 tbw, u32 psm, int rows, u32 x0, u32 y0,
+                            u32 w, u32 h, u8 *buf, size_t n) {
+    gs_geom g;
+    gs_psm_geom(psm, &g);
+    if (!rows && (psm == PSM_T8 || psm == PSM_T4 || psm == 0u)
+        && w >= g.bw && h >= g.bh && !(w % g.bw) && !(h % g.bh)) {
         u32 ppr = tbw / g.pw;
         if (!ppr) ppr = 1;
         for (u32 y = 0; y < h; y += g.bh)
@@ -2018,31 +2079,311 @@ static void texrep_try(u64 t0, u32 lod, u32 tw, u32 th, u32 *hash) {
                 u32 block = g.tab[((y % g.ph) / g.bh) * g.tabcols
                                   + (x % g.pw) / g.bw];
                 u64 at = (u64)tbp + (u64)page * 8192u + (u64)block * 256u;
-                if (at + 256u > GS_VRAM_SIZE) return;
+                if (at + 256u > GS_VRAM_SIZE) return 0;
                 memcpy(buf + n, gs_vram + at, 256u);
                 n += 256u;
             }
     } else {
-        /* Decoded rows: a byte per texel if indexed, else four. */
+        int indexed = psm_is_indexed(psm);
         for (u32 y = 0; y < h; y++)
             for (u32 x = 0; x < w; x++) {
-                u32 v = vram_get(tbp, tbw, x, y, psm);
+                u32 v = vram_get(tbp, tbw, x0 + x, y0 + y, psm);
                 if (indexed) buf[n++] = (u8)v;
                 else { memcpy(buf + n, &v, 4); n += 4; }
             }
     }
-    name.tex_hash = ps2_texrep_hash(buf, n);
-    name.has_clut = indexed;
-    name.clut_hash = 0;
-    if (indexed) {
-        u32 clut[256];
-        u32 entries = psm == PSM_T8 || psm == PSM_T8H ? 256u : 16u;
-        for (u32 e = 0; e < entries; e++) clut[e] = clut_entry(e);
-        name.clut_hash = ps2_texrep_hash(clut, (size_t)entries * 4u);
+    return n;
+}
+
+/* Looks up the file replacing the current texture: with `cl` zero the whole of
+ * it, otherwise the region the CLAMP value `cl` selects.  Returns 0 if there is
+ * none. */
+static int texrep_resolve(u64 t0, u32 lod, u64 cl, texrep_hit *out) {
+    const int region = cl != 0;
+    u32 psm = (u32)((t0 >> 20) & 0x3Full);
+    u32 wl = (u32)((t0 >> 26) & 0xFull), hl = (u32)((t0 >> 30) & 0xFull);
+    u32 w = 1u << wl, h = 1u << hl;
+    u32 x0 = 0, y0 = 0, rw = w, rh = h, name_rw = 0, name_rh = 0;
+    u64 texclut = gs_reg[GS_TEXCLUT], clampkey = 0, mip1 = 0, mip2 = 0;
+    u64 t1 = tex1_reg();
+    u32 mxl = (u32)((t1 >> 2) & 7ull);
+    static u8 *buf;
+    if (lod || (!psm_is_indexed(psm) && psm != 0u) || wl > 10u || hl > 10u
+        || !gs_vram || !ps2_texrep_wanted()
+        || !(ps2_texrep_wants(psm | (wl << 6) | (hl << 10))
+             & (region ? PS2_TEXREP_REGION : PS2_TEXREP_WHOLE)))
+        return 0;
+    if (region || ((t1 >> 6) & 7ull) < 2ull || mxl >= TEXREP_LEVELS) mxl = 0;
+    if (mxl) { mip1 = miptbp1_reg(); mip2 = miptbp2_reg(); }
+    if (region) {
+        u32 wms = (u32)(cl & 3u), wmt = (u32)((cl >> 2) & 3u);
+        u32 mnu = (u32)((cl >> 4) & 1023u), mxu = (u32)((cl >> 14) & 1023u);
+        u32 mnv = (u32)((cl >> 24) & 1023u), mxv = (u32)((cl >> 34) & 1023u);
+        if (wms == 2u) {
+            if (mxu < mnu) return 0;
+            x0 = mnu; rw = name_rw = mxu - mnu + 1u;
+        }
+        if (wmt == 2u) {
+            if (mxv < mnv) return 0;
+            y0 = mnv; rh = name_rh = mxv - mnv + 1u;
+        }
+        if ((!name_rw && !name_rh) || rw > 1024u || rh > 1024u
+            || !ps2_texrep_wants_region(psm | (wl << 6) | (hl << 10),
+                                        name_rw, name_rh))
+            return 0;
+        clampkey = 1ull | ((u64)name_rw << 1) | ((u64)name_rh << 12)
+                   | ((u64)x0 << 23) | ((u64)y0 << 34);
     }
-    name.bits = psm | (wl << 6) | (hl << 10);
-    if (ps2_texrep_apply(&name, w, h, tex_scratch, tw, th))
-        *hash ^= 0x7E57AB1Eu;      /* different pixels, different version */
+    u32 slot = (u32)(((t0 ^ (texclut << 7) ^ (clampkey * 0xC2B2AE3D27D4EB4Full))
+                      * 0x9E3779B97F4A7C15ull) >> 52) & (TEXREP_MEMO_N - 1u);
+    if (texrep_memo[slot].used && texrep_memo[slot].t0 == t0
+        && texrep_memo[slot].texclut == texclut
+        && texrep_memo[slot].clampkey == clampkey
+        && texrep_memo[slot].mxl == mxl && texrep_memo[slot].mip1 == mip1
+        && texrep_memo[slot].mip2 == mip2) {
+        if (texrep_memo[slot].seq != gs_validation_seq) {
+            u32 e = gs_range_epoch(texrep_memo[slot].clo, texrep_memo[slot].chi);
+            for (u32 i = 0; i < texrep_memo[slot].nlv; i++) {
+                u32 c = gs_content_epoch(texrep_memo[slot].lv[i].tbp,
+                                         texrep_memo[slot].lv[i].tbw,
+                                         texrep_memo[slot].lv[i].lo,
+                                         texrep_memo[slot].lv[i].hi);
+                if (c > e) e = c;
+            }
+            if (e > texrep_memo[slot].epoch) {
+                const u64 began = SDL_GetTicksNS();
+                u32 tbw = texrep_memo[slot].lv[0].tbw;
+                int same = texrep_memo[slot].fingerprint
+                    && texrep_fingerprint(texrep_memo[slot].lv[0].tbp, tbw, psm,
+                           x0, y0, rw, rh, psm == PSM_T8 ? 256u : 16u)
+                       == texrep_memo[slot].fingerprint;
+                st_naming.ns += SDL_GetTicksNS() - began;
+                if (!same) goto compute;
+                st_naming.kept++;
+                texrep_memo[slot].epoch = e;
+            }
+            texrep_memo[slot].seq = gs_validation_seq;
+        }
+        *out = texrep_memo[slot].hit;
+        for (int k = 0; k < 3; k++) ps2_texseen_bump(out->seen[k]);
+        return out->id >= 0;
+    }
+compute:
+    texrep_memo[slot].used = 0;
+    const u64 began = SDL_GetTicksNS();
+    /* Level 0 and the chain: at most 4/3 of 1024 x 1024 x 4 bytes. */
+    if (!buf) buf = (u8 *)malloc((size_t)6u << 20);
+    if (!buf) return 0;
+    {
+        ps2_texrep_name name;
+        texrep_hit hit = { 0 };
+        u32 cbp = (u32)((t0 >> 37) & 0x3FFFull) * 256u;
+        u32 nlv = 0, epoch = gs_range_epoch(cbp, cbp + GS_PAGE_BYTES);
+        size_t n = 0, n0 = 0;
+        int indexed = psm_is_indexed(psm);
+        hit.id = -1;
+        hit.seen[0] = hit.seen[1] = hit.seen[2] = -1;
+        for (u32 lv = 0; lv <= mxl; lv++) {
+            u32 tbp = (u32)(t0 & 0x3FFFull) * 256u;
+            u32 tbw = (u32)((t0 >> 14) & 0x3Full) * 64u;
+            u32 lw = w, lh = h;
+            gs_geom g;
+            if (!tbw) tbw = w;
+            gs_mip_level(lv, psm, &tbp, &tbw, &lw, &lh);
+            if (!tbw) tbw = 64u;
+            u32 pw = region ? rw : lw, ph = region ? rh : lh;
+            if (!pw) pw = 1u;
+            if (!ph) ph = 1u;
+            n = texrep_gather(tbp, tbw, psm, region, x0 >> lv, y0 >> lv,
+                              pw, ph, buf, n);
+            if (!n) return 0;
+            if (!lv) n0 = n;
+            gs_psm_geom(psm, &g);
+            u32 span_w = x0 + pw, span_h = y0 + ph;
+            if (span_w > tbw) span_w = tbw;
+            texrep_memo[slot].lv[nlv].tbp = tbp;
+            texrep_memo[slot].lv[nlv].tbw = tbw;
+            /* From the page of the window's first texel: a ground tile lies in
+             * one page, so tiles arriving elsewhere in the 512x512 page leave
+             * its answer standing. */
+            texrep_memo[slot].lv[nlv].lo = tbp
+                + (gs_page_span(&g, tbw, x0 >> lv, y0 >> lv) - 1u) * GS_PAGE_BYTES;
+            texrep_memo[slot].lv[nlv].hi = tbp
+                + gs_page_span(&g, tbw, span_w - 1u, span_h - 1u) * GS_PAGE_BYTES;
+            {   u32 c = gs_content_epoch(tbp, tbw, texrep_memo[slot].lv[nlv].lo,
+                                         texrep_memo[slot].lv[nlv].hi);
+                if (c > epoch) epoch = c;
+            }
+            nlv++;
+        }
+        name.has_clut = indexed;
+        name.clut_hash = 0;
+        if (indexed) {
+            u32 clut[256];
+            u32 entries = psm == PSM_T8 || psm == PSM_T8H ? 256u : 16u;
+            for (u32 e = 0; e < entries; e++) clut[e] = clut_entry(e);
+            name.clut_hash = ps2_texrep_hash(clut, (size_t)entries * 4u);
+        }
+        name.bits = psm | (wl << 6) | (hl << 10);
+        name.region_w = name_rw;
+        name.region_h = name_rh;
+        hit.full_w = region ? rw : w;
+        hit.full_h = region ? rh : h;
+        hit.x = x0;
+        hit.y = y0;
+        hit.clut_hash = name.clut_hash;
+        for (int pass = 0; pass < (mxl ? 2 : 1) && hit.id < 0; pass++) {
+            name.tex_hash = ps2_texrep_hash(buf, pass || !mxl ? n0 : n);
+            hit.id = ps2_texrep_lookup(&name, hit.full_w, hit.full_h, &hit.seen[pass]);
+            hit.tex_hash = name.tex_hash;
+        }
+        if (region && psm == PSM_T8 && name_rw == 64u && name_rh == 64u
+            && n0 == 4096u && ps2_texrep_has_terrain()) {
+            int tile = ps2_texrep_lookup_terrain(buf, &hit.seen[2]);
+            hit.id = ps2_texrep_prefer(hit.id, tile);
+        }
+        texrep_memo[slot].used = 1;
+        texrep_memo[slot].t0 = t0;
+        texrep_memo[slot].texclut = texclut;
+        texrep_memo[slot].clampkey = clampkey;
+        texrep_memo[slot].mxl = mxl;
+        texrep_memo[slot].mip1 = mip1;
+        texrep_memo[slot].mip2 = mip2;
+        texrep_memo[slot].clo = cbp;
+        texrep_memo[slot].chi = cbp + GS_PAGE_BYTES;
+        texrep_memo[slot].nlv = nlv;
+        texrep_memo[slot].epoch = epoch;
+        texrep_memo[slot].seq = gs_validation_seq;
+        texrep_memo[slot].hit = hit;
+        texrep_memo[slot].fingerprint = region
+            ? texrep_fingerprint(texrep_memo[slot].lv[0].tbp,
+                                 texrep_memo[slot].lv[0].tbw, psm, x0, y0, rw, rh,
+                                 psm == PSM_T8 ? 256u : 16u)
+            : 0u;
+        st_naming.computed++;
+        st_naming.regions += region != 0;
+        st_naming.ns += SDL_GetTicksNS() - began;
+        *out = hit;
+        return hit.id >= 0;
+    }
+}
+
+/* A region replacement covers part of the decoded page, so the draw gets its
+ * own store entry holding that part (the fallback while the replacement is not
+ * on the GPU), with the replacement beside it.  Entries are keyed by the
+ * name, so a tile keeps its entry however often the page around it changes. */
+static int texrep_bind_window(ps2_vk_state *st, u64 cl) {
+    texrep_hit hit;
+    u32 iw, ih, cw, ch, idx;
+    if (st->tex_index == 0xFFFFFFFFu || st->tex_lod
+        || !texrep_resolve(tex0_reg(), 0u, cl, &hit))
+        return 0;
+    ps2_vk_texture_size(st->tex_index, &iw, &ih);
+    if (hit.x >= iw || hit.y >= ih) return 0;
+    cw = hit.full_w < iw - hit.x ? hit.full_w : iw - hit.x;
+    ch = hit.full_h < ih - hit.y ? hit.full_h : ih - hit.y;
+    /* The key says where the window is, so that the store's reuse of old
+     * versions recycles these entries as ground streams past; the version says
+     * what it holds. */
+    u64 t0 = tex0_reg();
+    u64 key = (3ull << 62) | ((t0 & 0x3FFFull) << 40)
+              | (((t0 >> 20) & 0x3Full) << 32)
+              | ((u64)hit.x << 16) | (u64)hit.y;
+    u32 hash = (u32)(hit.tex_hash >> 32) ^ (u32)hit.tex_hash
+               ^ ((u32)hit.clut_hash * 0x9E3779B1u);
+    idx = ps2_vk_texture_find(key, hash, cw, ch);
+    if (idx == 0xFFFFFFFFu) {
+        static u8 *crop;
+        const u8 *px = ps2_vk_texture_pixels(st->tex_index);
+        if (!crop) crop = (u8 *)malloc((size_t)1024u * 1024u * 4u);
+        if (!crop || !px) return 0;
+        for (u32 r = 0; r < ch; r++)
+            memcpy(crop + (size_t)r * cw * 4u,
+                   px + ((size_t)(hit.y + r) * iw + hit.x) * 4u, (size_t)cw * 4u);
+        idx = ps2_vk_texture(key, hash, crop, cw, ch);
+        if (idx == 0xFFFFFFFFu) return 0;
+    }
+    ps2_vk_texture_replace(idx, ps2_texrep_ref(hit.id, hit.full_w, hit.full_h,
+                                               0, 0, cw, ch, 1, hit.clut_hash));
+    st->tex_index = idx;
+    st->native_region = 1;
+    return 1;
+}
+
+static void texrep_bind_region(ps2_vk_state *st) {
+    if ((st->wms == 2u || st->wmt == 2u) && st->wms != 3u && st->wmt != 3u)
+        texrep_bind_window(st, clamp_reg());
+}
+
+/* Ground near the camera is drawn with the whole 512x512 terrain page bound,
+ * so no CLAMP region says which 64x64 tile it uses.  Where all of a triangle's
+ * texture coordinates fall within one tile of the page, bind that tile as if
+ * the game had clamped to it.  PS2_TEXREP_NEAR=0 turns this off. */
+static struct { u64 page, one_cell, bound; } st_near;
+
+static void texrep_ground_triangle(ps2_vk_state *st, const ps2_vk_vertex *v) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("PS2_TEXREP_NEAR");
+        on = !(e && *e == '0');
+    }
+    if (!on || !st->tme || st->tex_rt || st->native_region || st->fst
+        || st->tex_lod || st->wms == 3u || st->wmt == 3u
+        || st->tex_w != 512.0f || st->tex_h != 512.0f)
+        return;
+    u64 t0 = tex0_reg();
+    /* The terrain page: 8-bit, 512x512, drawn with mipmaps. */
+    if (((t0 >> 20) & 0x3Full) != PSM_T8 || ((t0 >> 26) & 0xFFull) != 0x99ull
+        || !((tex1_reg() >> 2) & 7ull) || !ps2_texrep_has_terrain())
+        return;
+    float lo_u = 1e9f, lo_v = 1e9f, hi_u = -1e9f, hi_v = -1e9f;
+    for (int i = 0; i < 3; i++) {
+        if (!(v[i].q > 1e-9f)) return;
+        float u = v[i].s / v[i].q * st->tex_w, w = v[i].t / v[i].q * st->tex_h;
+        if (u < lo_u) lo_u = u;
+        if (u > hi_u) hi_u = u;
+        if (w < lo_v) lo_v = w;
+        if (w > hi_v) hi_v = w;
+    }
+    st_near.page++;
+    /* A twentieth of a texel of slack for rounding at the tile's edges. */
+    if (!(lo_u >= -0.05f && lo_v >= -0.05f && hi_u <= 512.05f && hi_v <= 512.05f))
+        return;
+    int cu = (int)((lo_u + 0.05f) / 64.0f), cv = (int)((lo_v + 0.05f) / 64.0f);
+    if (cu > 7 || cv > 7 || hi_u > (float)(cu + 1) * 64.0f + 0.05f
+        || hi_v > (float)(cv + 1) * 64.0f + 0.05f)
+        return;
+    u32 x = (u32)cu * 64u, y = (u32)cv * 64u;
+    if ((st->wms == 2u && (st->minu > x || st->maxu < x + 63u))
+        || (st->wmt == 2u && (st->minv > y || st->maxv < y + 63u)))
+        return;
+    st_near.one_cell++;
+    u64 cl = 2ull | (2ull << 2) | ((u64)x << 4) | ((u64)(x + 63u) << 14)
+             | ((u64)y << 24) | ((u64)(y + 63u) << 34);
+    ps2_vk_state tile = *st;
+    tile.wms = tile.wmt = 2u;
+    tile.minu = x;
+    tile.maxu = x + 63u;
+    tile.minv = y;
+    tile.maxv = y + 63u;
+    if (texrep_bind_window(&tile, cl)) {
+        *st = tile;
+        st_near.bound++;
+    }
+}
+
+void ps2_gs_ground_report(void) {
+    if (st_naming.computed)
+        ps2_log("texrep: %llu texture names worked out on the GS thread (%llu of "
+                "them regions), %llu stale answers kept after a content check; "
+                "%.0f ms in all", (unsigned long long)st_naming.computed,
+                (unsigned long long)st_naming.regions,
+                (unsigned long long)st_naming.kept, (double)st_naming.ns / 1e6);
+    if (st_near.page)
+        ps2_log("texrep: whole-page ground triangles %llu, within one tile %llu, "
+                "given a tile replacement %llu", (unsigned long long)st_near.page,
+                (unsigned long long)st_near.one_cell,
+                (unsigned long long)st_near.bound);
 }
 
 static u32 current_texture_inner(float *out_w, float *out_h);
@@ -2398,9 +2739,19 @@ static u32 current_texture_inner(float *out_w, float *out_h) {
             }
         }
     }
-    texrep_try(t0, lod, tw, th, &hash);
+    texrep_hit rep;
+    int has_rep = texrep_resolve(t0, lod, 0u, &rep);
+    int rep_same = has_rep && ps2_texrep_same_size(rep.id, rep.full_w, rep.full_h);
+    /* Different pixels, different version: the tag names the file used, so
+     * the store takes the new pixels after a pack swap or an edit. */
+    if (rep_same)
+        hash ^= ps2_texrep_apply_same(rep.id, rep.full_w, rep.full_h,
+                                      tex_scratch, tw, th);
     {
         u32 idx = ps2_vk_texture(key, hash, tex_scratch, tw, th);
+        ps2_vk_texture_replace(idx, has_rep && !rep_same
+            ? ps2_texrep_ref(rep.id, rep.full_w, rep.full_h, 0, 0, tw, th,
+                             0, rep.clut_hash) : 0u);
         u32 slot = texcache_next++ % TEXCACHE_N;
         gs_geom g;
         u32 cbp = (u32)((t0 >> 37) & 0x3FFFull) * 256u;
@@ -3134,6 +3485,7 @@ static void fill_state_compute(ps2_vk_state *st) {
                               ? idx : GS_TEX_DEFERRED;
             } else {
                 st->tex_index = current_texture(&st->tex_w, &st->tex_h);
+                texrep_bind_region(st);
             }
             if (st->tex_index == 0xFFFFFFFFu) st->tme = 0;
         }
@@ -3517,6 +3869,7 @@ static void vk_triangle(const gs_vtx *a, const gs_vtx *b, const gs_vtx *c) {
     vk_vertex(&v[0], a, iip, c, st.fst, st.tex_lod);
     vk_vertex(&v[1], b, iip, c, st.fst, st.tex_lod);
     vk_vertex(&v[2], c, iip, c, st.fst, st.tex_lod);
+    texrep_ground_triangle(&st, v);
     draw_census(&st, v, 3);
     {
         int claimed = rn_claim_prim(&st, RN_PRIM_TRI, v, 3);
@@ -3684,7 +4037,8 @@ void ps2_gs_native_state(ps2_vk_state *st) {
     fill_defer_tex = sw && !verify;
     fill_state(st);
     fill_defer_tex = 0;
-    if (sw && st->tme && !st->tex_rt && st->tex_index != 0xFFFFFFFFu && st->tex_lod == 0u
+    if (sw && st->tme && !st->tex_rt && !st->native_region
+        && st->tex_index != 0xFFFFFFFFu && st->tex_lod == 0u
         && ps2_vk_enabled() && ps2_vk_mesh_material_ok(st)) {
         u32 iw, ih, x0 = 0, y0 = 0, w, h, idx;
         if (st->tex_index == GS_TEX_DEFERRED) { iw = fill_defer_w; ih = fill_defer_h; }
@@ -3741,6 +4095,18 @@ void ps2_gs_native_state(ps2_vk_state *st) {
                 idx = ps2_vk_texture_native(st->tex_index, x0, y0, w, h);
         }
         if (idx != 0xFFFFFFFFu) {
+            texrep_hit rep;
+            u32 ref = 0;
+            if ((x0 || y0 || w < iw || h < ih)
+                && texrep_resolve(tex0_reg(), 0u, clamp_reg(), &rep))
+                ref = ps2_texrep_ref(rep.id, rep.full_w, rep.full_h, 0, 0,
+                                     w < rep.full_w ? w : rep.full_w,
+                                     h < rep.full_h ? h : rep.full_h,
+                                     1, rep.clut_hash);
+            else if (texrep_resolve(tex0_reg(), 0u, 0u, &rep))
+                ref = ps2_texrep_ref(rep.id, rep.full_w, rep.full_h, x0, y0, w, h,
+                                     0, rep.clut_hash);
+            ps2_vk_texture_replace(idx, ref);
             st->tex_index = idx;
             st->native_region = (st->wms == 2u || st->wmt == 2u) ? 1 : 0;
         }
@@ -3946,8 +4312,22 @@ int ps2_gs_present(void) {
     return ps2_gfxq_field();
 }
 
+/* The packs changed (ps2_texrep_poll): every name, decoded texture, and
+ * replacement reference kept here may be out of date.  The store's entries
+ * keep the game's own pixels, so dropping these only means decoding again. */
+u64 ps2_kernel_vblank_count(void);
+static void texrep_forget(void) {
+    memset(texrep_memo, 0, sizeof texrep_memo);
+    memset(texcache, 0, sizeof texcache);
+    memset(texmembers, 0, sizeof texmembers);
+    memset(texidx, 0, sizeof texidx);
+    ++gs_validation_seq;
+    gs_state_ver++;
+}
+
 int ps2_gs_present_now(void) {
     u64 fb;
+    if (ps2_texrep_poll(ps2_kernel_vblank_count())) texrep_forget();
     fb = dispfb_reg();
     u32 dw = ps2_gs_display_width(), dh = ps2_gs_display_height();
     u32 dbx = (u32)((fb >> 32) & 0x7FFull);

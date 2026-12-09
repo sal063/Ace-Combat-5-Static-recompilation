@@ -10,6 +10,7 @@
 #include "ps2_modapi.h"
 #include "ps2_vfs.h"
 #include "rn.h"
+#include "ps2_texrep.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -151,6 +152,7 @@ void ps2_finish(const char *why) {
     u32 vu_unknown;
     watchdog_armed = 0;
     ps2_gfxq_drain();
+    ps2_texrep_report();
     ps2_gs_stats(&prims, &pixels, &regs);
     ps2_vu_stats(&vu_unknown);
     ps2_vk_stats(&vf, &vd, &vv, &vt);
@@ -685,6 +687,7 @@ int main(int argc, char **argv) {
         u64 prims, pixels, regs;
         u32 vu_unknown;
         ps2_gfxq_drain();
+        ps2_texrep_report();
         ps2_gs_stats(&prims, &pixels, &regs);
         ps2_vu_stats(&vu_unknown);
         ps2_log("---- run summary ----");

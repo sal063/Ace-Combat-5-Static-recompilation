@@ -5,6 +5,7 @@
 #include "ps2_game.h"
 #include "ps2_texdump.h"
 #include "ps2_texrep.h"
+#include "ps2_texhd.h"
 #include "ps2_vk.h"
 
 #include "imgui.h"
@@ -652,21 +653,7 @@ void tab_rendering() {
          "(picture, draw list, and textures) into the captures folder, for looking "
          "into how something is drawn. The files are the game's artwork.");
 
-    {
-        ps2_texrep_status rep;
-        ps2_texrep_get_status(&rep);
-        bool on = ps2_cfg.texture_replacements != 0;
-        if (ImGui::Checkbox("Use replacement textures", &on)) {
-            ps2_cfg.texture_replacements = on;
-            changed(0);
-        }
-        help("Uses PNG files in the texture_replacements folder that are named the way "
-             "PCSX2 names texture packs. Only files the same size as the original work "
-             "so far. A change shows as the game reloads each texture; restart to be "
-             "sure. New files are found at the next start.");
-        ImGui::Text("%u files, %u seen in game%s", rep.files, rep.matched,
-                    rep.wrong_size ? " (some are larger and not applied yet)" : "");
-    }
+    ImGui::TextDisabled("Replacement textures and packs: Textures tab");
 
     {
         ps2_texdump_status dump;
@@ -910,6 +897,165 @@ void draw_start_note() {
 }
 
 
+/* One switch of the texture-pack options.  Greyed out when a launch file or
+ * test has fixed it. */
+void texpack_check(const char *label, bool forced, bool now, int *value, const char *text) {
+    bool on = now;
+    ImGui::BeginDisabled(forced);
+    bool hit = ImGui::Checkbox(label, &on);
+    ImGui::EndDisabled();
+    help(text);
+    if (forced) ImGui::TextColored(WARN, "  fixed by the launch file for this session");
+    if (hit && !forced) { *value = on ? 1 : 0; changed(0); }
+}
+
+const char *bucket_text(const ps2_texpack_quality &q, char *out, size_t n) {
+    std::snprintf(out, n, "1x %u, 2x %u, 4x %u, other %u, uneven %u", q.hist[0], q.hist[1],
+                  q.hist[2], q.hist[3], q.hist[4]);
+    return out;
+}
+
+void tab_textures() {
+    ImGui::SeparatorText("Replacement textures");
+    {
+        ps2_texrep_status rep;
+        ps2_texrep_get_status(&rep);
+        bool on = ps2_cfg.texture_replacements != 0;
+        if (ImGui::Checkbox("Use replacement textures", &on)) {
+            ps2_cfg.texture_replacements = on;
+            changed(0);
+        }
+        help("Uses the packs in the texture_replacements folder: PNG files named the way "
+             "PCSX2 names texture packs, including larger (HD) ones, and ground tiles. "
+             "A change shows as the game reloads each texture.");
+        ImGui::Text("%u files, %u seen in game (%u larger)", rep.files, rep.matched,
+                    rep.larger);
+        if (rep.terrain_files)
+            ImGui::Text("%u ground tiles, %u seen in game", rep.terrain_files,
+                        rep.terrain_matched);
+        if (ImGui::SliderInt("HD texture memory", &ps2_cfg.texture_budget_mb, 0, 2048,
+                             "%d MB"))
+            changed(0);
+        help("The most graphics memory used for replacements larger than the original. "
+             "On this kind of graphics chip it comes out of the computer's own memory. "
+             "When full, textures not drawn for a few seconds make room; anything that "
+             "still does not fit is drawn with the original. 0 turns larger ones off.");
+        {
+            const char *sizes[] = { "Original size", "Up to 2x", "Up to 4x (full)" };
+            int sel = ps2_cfg.texture_max_scale >= 4 ? 2
+                      : ps2_cfg.texture_max_scale >= 2 ? 1 : 0;
+            if (ImGui::Combo("HD texture detail", &sel, sizes, 3)) {
+                ps2_cfg.texture_max_scale = sel == 2 ? 4 : sel == 1 ? 2 : 1;
+                changed(0);
+            }
+            help("Shrinks larger replacements as they load. 2x takes a quarter of the "
+                 "memory of 4x. Takes full effect after a restart.");
+        }
+        ps2_texhd_status hd;
+        ps2_texhd_get_status(&hd);
+        if (hd.assets)
+            ImGui::Text("HD: %u loaded, %.0f of %.0f MB, %u waiting, %u did not fit",
+                        hd.resident, hd.resident_mb, hd.budget_mb, hd.queued,
+                        hd.over_budget);
+    }
+
+
+    ImGui::SeparatorText("Packs");
+    ImGui::TextWrapped("Each folder in %s is a pack. The first in the list wins where two "
+                       "packs replace the same texture. Changes are saved to priority.txt "
+                       "there and apply at once: the game's own textures show until the new "
+                       "ones load.", ps2_texpack_dir());
+    static ps2_texpack_info packs[PS2_TEXPACK_MAX];
+    u32 n = ps2_texpack_list(packs, PS2_TEXPACK_MAX);
+    bool busy = ps2_texpack_busy() != 0;
+    if (!n) ImGui::TextDisabled("No packs found. Put each pack in its own folder there.");
+    for (u32 i = 0; i < n; i++) {
+        const ps2_texpack_info &p = packs[i];
+        char head[160], buf[160];
+        ImGui::PushID((int)i);
+        if (p.movable) {
+            bool on = p.enabled != 0;
+            ImGui::BeginDisabled(busy);
+            if (ImGui::Checkbox("##on", &on)) ps2_texpack_set_enabled(p.name, on);
+            ImGui::SameLine();
+            ImGui::BeginDisabled(i == 0);
+            if (ImGui::ArrowButton("##up", ImGuiDir_Up)) ps2_texpack_move(p.name, -1);
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::BeginDisabled(i + 1u >= n || !packs[i + 1u].movable);
+            if (ImGui::ArrowButton("##down", ImGuiDir_Down)) ps2_texpack_move(p.name, 1);
+            ImGui::EndDisabled();
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+        }
+        std::snprintf(head, sizeof head, "%s%s###pack", p.name[0] ? p.name : "(loose files)",
+                      p.enabled ? "" : "  (off)");
+        bool open = ImGui::TreeNodeEx(head, ImGuiTreeNodeFlags_SpanAvailWidth);
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s | %u files | used %u", p.scheme, p.files, p.matched);
+        if (open) {
+            if (p.has_meta && (p.title[0] || p.author[0] || p.version[0]))
+                ImGui::Text("%s%s%s%s%s", p.title[0] ? p.title : p.name,
+                            p.version[0] ? " " : "", p.version,
+                            p.author[0] ? " by " : "", p.author);
+            if (p.source[0]) ImGui::TextWrapped("Source: %s", p.source);
+            if (p.licence[0]) ImGui::TextWrapped("Licence: %s", p.licence);
+            if (p.notes[0]) ImGui::TextWrapped("Notes: %s", p.notes);
+            if (p.meta_problems)
+                ImGui::TextColored(WARN, "pack.toml: %u lines not understood", p.meta_problems);
+            ImGui::Text("%u PNG, %u JPG, %u other files (%.0f MB)", p.png, p.jpg, p.other,
+                        (double)p.bytes / 1048576.0);
+            ImGui::Text("%u PCSX2 names (%u regions, %u same size), %u ground tiles, "
+                        "%u unknown names", p.pcsx2, p.region, p.overrides, p.terrain,
+                        p.invalid);
+            ImGui::Text("In use: %u files win their name; %u used this session, %u not yet",
+                        p.in_use, p.matched_now, p.in_use - p.matched_now);
+            if (p.pcsx2)
+                ImGui::Text("File sizes: %s", bucket_text(p.files_q, buf, sizeof buf));
+            if (p.matched)
+                ImGui::Text("Used sizes: %s", bucket_text(p.matched_q, buf, sizeof buf));
+            const ps2_texpack_quality &q = p.matched ? p.matched_q : p.files_q;
+            if (q.aspect || q.shrunk || q.smaller || q.unreadable)
+                ImGui::TextColored(WARN, "%u stretched, %u shrunk to the HD detail limit, %u "
+                                   "smaller than the original (not used), %u unreadable",
+                                   q.aspect, q.shrunk, q.smaller, q.unreadable);
+            ImGui::Text("Alpha: %s by default; each file is checked as it loads",
+                        p.full_alpha ? "full 0..255" : "PS2 (128 = opaque)");
+            if (p.alpha_suspect || p.alpha_differs)
+                ImGui::TextColored(WARN, "%u files' alpha differs from the stated convention, "
+                                   "%u look unlike the original's (of %u larger files loaded)",
+                                   p.alpha_suspect, p.alpha_differs, p.decoded);
+            if (p.added || p.removed || p.changed)
+                ImGui::Text("At the last rescan: %u added, %u removed, %u changed", p.added,
+                            p.removed, p.changed);
+            ImGui::TreePop();
+        }
+        ImGui::PopID();
+    }
+    ImGui::BeginDisabled(busy);
+    if (ImGui::Button("Rescan packs")) ps2_texpack_rescan();
+    ImGui::EndDisabled();
+    help("Reads the folder again: added, removed, and changed files are found, and textures "
+         "from changed files are loaded again. Also needed after editing pack.toml.");
+    ImGui::SameLine();
+    {
+        char text[160];
+        ps2_texpack_last_scan(text, sizeof text);
+        ImGui::TextDisabled("%s", busy ? "reading..." : text);
+    }
+    texpack_check("Look for changed packs every few seconds", ps2_texpack_autoscan_forced() != 0,
+                  ps2_texpack_autoscan() != 0, &ps2_cfg.texture_pack_autoscan,
+                  "Reads the folder list in the background every 5 seconds and applies what "
+                  "changed. Costs a little disk and processor time; off by default.");
+    ImGui::SeparatorText("For pack makers");
+    texpack_check("Record the textures the game uses", ps2_texpack_record_forced() != 0,
+                  ps2_texpack_record() != 0, &ps2_cfg.record_seen_textures,
+                  "Writes every replacement name the game asks for to "
+                  "_index/" PS2_GAME_ID "_seen.csv in the packs folder, adding to what earlier "
+                  "sessions found. A checker can then tell which files of a pack the game can "
+                  "use. Costs some processor time while on.");
+}
+
 void draw_menu() {
     ImGuiIO &io = ImGui::GetIO();
     float s = g_dpi * ps2_cfg.ui_scale;
@@ -923,13 +1069,13 @@ void draw_menu() {
         if (ImGui::BeginTabBar("tabs")) {
             static const char *const TABS[] = {
                 "Quick", "Display", "Rendering", "Post-processing",
-                "Keyboard", "Controller", "Analog & dead zones",
+                "Keyboard", "Controller", "Analog & dead zones", "Textures",
             };
             static void (*const PAGES[])() = {
                 tab_quick, tab_display, tab_rendering, tab_post,
-                tab_keyboard, tab_controller, tab_analog,
+                tab_keyboard, tab_controller, tab_analog, tab_textures,
             };
-            for (int i = 0; i < 7; i++) {
+            for (int i = 0; i < 8; i++) {
                 ImGuiTabItemFlags f = g_want_tab == i ? ImGuiTabItemFlags_SetSelected : 0;
                 if (ImGui::BeginTabItem(TABS[i], nullptr, f)) {
                     if (ImGui::BeginChild("page", ImVec2(0.0f, -footer))) PAGES[i]();

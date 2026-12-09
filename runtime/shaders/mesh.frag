@@ -45,21 +45,26 @@ void main() {
             if (wms == 2u) org.x = float(pc.clamp_uv.x);
             if (wmt == 2u) org.y = float(pc.clamp_uv.z);
         }
+        /* A larger replacement image: img_size stays the size in the game's
+         * texels, so only the clamp limits and point sampling differ. */
+        bool hdtex = pc.tex_scale <= 1.0
+                     && any(greaterThan(vec2(textureSize(tex, 0)), pc.img_size + 0.5));
+        vec2 edge = hdtex ? 0.5 * pc.img_size / vec2(textureSize(tex, 0)) : vec2(0.5);
         vec2 uv = (tc - org) / pc.img_size;
-        vec2 lo = 0.5 / pc.img_size;
-        vec2 hi = (pc.tex_size - 0.5) / pc.img_size;
+        vec2 lo = edge / pc.img_size;
+        vec2 hi = (pc.tex_size - edge) / pc.img_size;
         if (wms == 2u) {
-            lo.x = (float(pc.clamp_uv.x) - org.x + 0.5) / pc.img_size.x;
-            hi.x = (float(pc.clamp_uv.y) - org.x + 0.5) / pc.img_size.x;
+            lo.x = (float(pc.clamp_uv.x) - org.x + edge.x) / pc.img_size.x;
+            hi.x = (float(pc.clamp_uv.y) - org.x + 1.0 - edge.x) / pc.img_size.x;
         }
         if (wmt == 2u) {
-            lo.y = (float(pc.clamp_uv.z) - org.y + 0.5) / pc.img_size.y;
-            hi.y = (float(pc.clamp_uv.w) - org.y + 0.5) / pc.img_size.y;
+            lo.y = (float(pc.clamp_uv.z) - org.y + edge.y) / pc.img_size.y;
+            hi.y = (float(pc.clamp_uv.w) - org.y + 1.0 - edge.y) / pc.img_size.y;
         }
         if (wms == 1u || wms == 2u) uv.x = clamp(uv.x, lo.x, hi.x);
         if (wmt == 1u || wmt == 2u) uv.y = clamp(uv.y, lo.y, hi.y);
         vec4 t;
-        if (point) {
+        if (point && !hdtex) {
             ivec2 size = textureSize(tex, 0);
             ivec2 p = ivec2(floor(uv * vec2(size)));
             p = ((p % size) + size) % size;

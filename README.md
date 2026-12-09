@@ -170,7 +170,13 @@ The game can draw replacement textures in place of its own. No textures come wit
 
 Make a `texture_replacements` folder in the folder you start the game from and put a pack's PNG files in it (`PS2_TEXREP_DIR` moves it). The files have to be named the way PCSX2 names texture packs and made for the US disc (SLUS-20851). They can sit in subfolders. **Use replacement textures** in the menu (F4) turns them on and off.
 
-A file has to be the same size as the texture it replaces.
+Larger (HD) files work too; use 2x or 4x the original size, and the menu sets how much graphics memory they may use. If two folders hold the same name, list the folders in `texture_replacements\priority.txt`, the winner first.
+
+Give each pack its own folder. The **Textures** tab lists the packs, with a switch for each and a button to rescan while the game runs. A `priority.txt` line starting with `-` turns that pack off. To find out why a file isn't picked up:
+
+```powershell
+python tools\texpacks\texpack_check.py texture_replacements
+```
 
 **Save textures to texture_dumps** in the menu saves what the game draws, so you can look at it. Those file names are not the names a pack uses.
 

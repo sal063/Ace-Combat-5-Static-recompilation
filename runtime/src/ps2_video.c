@@ -6,6 +6,8 @@
 #include "ps2_settings.h"
 #include "ps2_ui.h"
 #include "ps2_texdump.h"
+#include "ps2_texhd.h"
+#include "ps2_texrep.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -26,8 +28,18 @@ void ps2_pad_publish(int port, const ps2_pad_state *st);
 
 #define VK_MAX_VERTS    (1u << 20)
 #define VK_MAX_DRAWS    (1u << 16)
-#define VK_MAX_TEXTURES 8192
-#define VK_TEX_BYTES    (512u << 20)
+/* The decoded-texture store.  VK_TEX_BYTES bounds the host copies; GPU images
+   come on top.  When it is full, textures not drawn for TEX_MIN_AGE fields give
+   up their slot or their pixels (see ps2_vk_texture).  A slot that gave up its
+   pixels keeps its GPU image for a later texture of the same size, so slots can
+   outnumber the textures held.
+   Keep it below 4 GB (u32 shift; the state dump writes the total as u32).
+   The descriptor pool is sized from VK_MAX_TEXTURES; draw records hold the
+   index in a u16 with 0xFFFF meaning none. */
+#define VK_MAX_TEXTURES 32768
+#define TEX_MIN_AGE     30u
+#define VK_TEX_BYTES    (768u << 20)
+_Static_assert(VK_MAX_TEXTURES < 0xFFFF, "texture index must fit vk_draw.tex");
 
 typedef struct {
     u32 seq;
@@ -68,13 +80,23 @@ typedef struct {
     u32 vram_base, vram_size;
     u32 generation;
     int uploaded_gen;
+    u32 owner_gen;           /* generation at which the slot got this texture:
+                              * an older upload shows the previous owner */
     u32 rec_seq;
     u32 levels;
+    u32 hd;                  /* ps2_texhd reference of a larger replacement */
     VkImage image;
     VkDeviceMemory memory;
     VkImageView view;
     VkDescriptorSet set;
 } vk_texture;
+
+/* Larger replacement textures on the GPU.  ps2_texhd.c decides what is
+ * resident; spare slots cover objects waiting for old frames to finish.  A
+ * slot keeps its descriptor set and rewrites it when reused. */
+#define HD_SLOTS (PS2_TEXHD_MAX_RESIDENT + 256u)
+static VkDescriptorSet tex_set_of(u32 ti);
+static int tex_stale(u32 ti);
 
 static ps2_vk_vertex *rec_verts;
 static vk_draw       *rec_draws;
@@ -107,7 +129,31 @@ static void tex_index_add(u32 i) {
     else tex_head[b] = (s32)i;
     tex_tail[b] = (s32)i;
 }
+
+static void tex_index_remove(u32 i) {
+    u32 b = tex_bucket(textures[i].key);
+    s32 prev = -1;
+    for (s32 c = tex_head[b]; c >= 0; prev = c, c = tex_next[c]) {
+        if (c != (s32)i) continue;
+        if (prev >= 0) tex_next[prev] = tex_next[c];
+        else tex_head[b] = tex_next[c];
+        if (tex_tail[b] == c) tex_tail[b] = prev;
+        tex_next[c] = -1;
+        return;
+    }
+}
 static size_t tex_bytes;
+static int tex_want_mips;          /* the texture being added will be mipped */
+static u64 stat_tex_recycled, stat_tex_emptied, stat_tex_refused;
+/* PS2_TEX_STORE_CHECK=1 counts broken promises: a slot given up while a list not
+ * yet replaced still draws it, and a draw recorded with an emptied slot. */
+static u64 stat_tex_bad_giveup, stat_tex_bad_draw;
+static void tex_check_giveup(u32 i);
+static int tex_check_on(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("PS2_TEX_STORE_CHECK") != NULL;
+    return on;
+}
 
 static pthread_mutex_t list_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t gpu_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -328,6 +374,7 @@ static vk_target *cur_zt;
 static VkSampler sampler;
 static VkSampler sampler_point;
 static VkSampler sampler_mip;
+static VkSampler sampler_hd_clamp;   /* sampler_mip, edges clamped */
 static int sampler_aniso;
 static float max_aniso;
 static VkDescriptorSet white_set;
@@ -1698,7 +1745,7 @@ static int vk_init(void) {
     VKCHK(vkCreateCommandPool(dev, &cpi, NULL, &cmdpool));
 
     psz.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    psz.descriptorCount = VK_MAX_TEXTURES + RT_SLOTS * 3u + 32u;
+    psz.descriptorCount = VK_MAX_TEXTURES + RT_SLOTS * 3u + 32u + HD_SLOTS;
     {
         VkDescriptorPoolSize sizes[2];
         sizes[0] = psz;
@@ -1706,7 +1753,8 @@ static int vk_init(void) {
         sizes[1].descriptorCount = FRAMES_IN_FLIGHT;
         memset(&pci, 0, sizeof(pci));
         pci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-        pci.maxSets = VK_MAX_TEXTURES + RT_SLOTS * 3u + 32u + FRAMES_IN_FLIGHT;
+        pci.maxSets = VK_MAX_TEXTURES + RT_SLOTS * 3u + 32u + FRAMES_IN_FLIGHT
+                    + HD_SLOTS;
         pci.poolSizeCount = 2;
         pci.pPoolSizes = sizes;
         VKCHK(vkCreateDescriptorPool(dev, &pci, NULL, &despool));
@@ -1784,6 +1832,9 @@ static int vk_init(void) {
             ms.maxAnisotropy = want < max_aniso ? want : max_aniso;
         }
         VKCHK(vkCreateSampler(dev, &ms, NULL, &sampler_mip));
+        ms.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        ms.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        VKCHK(vkCreateSampler(dev, &ms, NULL, &sampler_hd_clamp));
     }
 
     snprintf(spv, sizeof(spv), "%s/gs.vert.spv", base);
@@ -2403,8 +2454,8 @@ static void upload_texture(VkCommandBuffer cmd, vk_frame *fr, vk_texture *t) {
         if (!said) {
             said = 1;
             ps2_log("vk: staging exhausted at %zu bytes -- texture %ux%u not "
-                    "uploaded; draws using it will sample the previous "
-                    "contents", (size_t)fr->soff, t->w, t->h);
+                    "uploaded; draws using it sample its previous version, "
+                    "or white", (size_t)fr->soff, t->w, t->h);
         }
         return;
     }
@@ -2721,7 +2772,8 @@ static void native_pass(VkCommandBuffer cmd, vk_frame *fr, const vk_draw *d) {
     t = &rts[d->rt];
     zs = &rts[d->zrt < RT_SLOTS ? d->zrt : d->rt];
     if (!t->created || !zs->created) return;
-    if (d->tex == 0xFFFF || d->tex >= ntextures || !textures[d->tex].set) return;
+    if (d->tex == 0xFFFF || d->tex >= ntextures || !textures[d->tex].set
+        || tex_stale(d->tex)) return;
 
     if (d->nbox[2] > d->nbox[0] && d->nbox[3] > d->nbox[1]
         && zs->dlayout != VK_IMAGE_LAYOUT_UNDEFINED) {
@@ -3619,8 +3671,8 @@ static void ov_compose(VkCommandBuffer cmd, vk_frame *fr) {
             vkCmdSetLineWidth(cmd, line_w);
             bound = pipe;
         }
-        sets[0] = d->tex != 0xFFFF && d->tex < ntextures && textures[d->tex].set
-                ? textures[d->tex].set : white_set;
+        sets[0] = d->tex != 0xFFFF && d->tex < ntextures && tex_set_of(d->tex)
+                ? tex_set_of(d->tex) : white_set;
         if (d->tex_rt && d->tex_rt <= RT_SLOTS) {
             vk_target *t = &rts[d->tex_rt - 1];
             VkImageLayout l = d->tex_depth ? t->dlayout : t->layout;
@@ -3694,6 +3746,291 @@ static void ov_compose(VkCommandBuffer cmd, vk_frame *fr) {
     stat_ov_frames++;
 }
 
+typedef struct {
+    VkImage image;
+    VkDeviceMemory memory;
+    VkImageView view;
+    VkDescriptorSet set;
+    int busy;
+} hd_gpu;
+
+/* Limits for one frame's uploads after the first one, which may be any size
+ * (a 2048x2048 file with its mips is 22 MB).  Each upload costs a memory
+ * allocation, about half a millisecond here, so their number is limited too. */
+#define HD_UPLOAD_PER_FRAME (24u << 20)
+#define HD_UPLOADS_PER_FRAME 8u
+#define HD_RETIRE_N         (HD_SLOTS + 512u)
+
+static hd_gpu hd_objs[HD_SLOTS];
+static struct { hd_gpu *obj; VkBuffer buf; VkDeviceMemory mem; u64 frame; }
+    hd_retired[HD_RETIRE_N];
+static u32 hd_nretired;
+static u64 hd_frame;
+/* One staging buffer for each frame in flight, made once and reused: making and
+ * freeing one for every upload took up to 80 ms in a frame.  A file too large
+ * for it gets a buffer of its own. */
+static struct { VkBuffer buf; VkDeviceMemory mem; u8 *map; size_t used; }
+    hd_staging[FRAMES_IN_FLIGHT];
+/* The parts of one upload's time, for the slow-frame line (PS2_SPEED_LOG). */
+static u64 hd_t_image, hd_t_staging, hd_t_copy;
+
+static void hd_destroy(hd_gpu *g) {
+    if (g->view) vkDestroyImageView(dev, g->view, NULL);
+    if (g->image) vkDestroyImage(dev, g->image, NULL);
+    if (g->memory) vkFreeMemory(dev, g->memory, NULL);
+    g->view = VK_NULL_HANDLE;
+    g->image = VK_NULL_HANDLE;
+    g->memory = VK_NULL_HANDLE;
+    g->busy = 0;
+}
+
+/* Called after this frame slot's fence: everything retired FRAMES_IN_FLIGHT
+ * frames ago is no longer in use by the GPU. */
+static void hd_collect(void) {
+    u32 keep = 0;
+    for (u32 i = 0; i < hd_nretired; i++) {
+        if (hd_retired[i].frame + FRAMES_IN_FLIGHT > hd_frame) {
+            hd_retired[keep++] = hd_retired[i];
+            continue;
+        }
+        if (hd_retired[i].obj) hd_destroy(hd_retired[i].obj);
+        if (hd_retired[i].buf) vkDestroyBuffer(dev, hd_retired[i].buf, NULL);
+        if (hd_retired[i].mem) vkFreeMemory(dev, hd_retired[i].mem, NULL);
+    }
+    hd_nretired = keep;
+}
+
+static void hd_retire(hd_gpu *obj, VkBuffer buf, VkDeviceMemory mem) {
+    if (hd_nretired >= HD_RETIRE_N) return;     /* leaked, never reached */
+    hd_retired[hd_nretired].obj = obj;
+    hd_retired[hd_nretired].buf = buf;
+    hd_retired[hd_nretired].mem = mem;
+    hd_retired[hd_nretired].frame = hd_frame;
+    hd_nretired++;
+}
+
+static hd_gpu *hd_upload(VkCommandBuffer cmd, u32 slot,
+                         const ps2_texhd_upload *u) {
+    hd_gpu *g = NULL;
+    VkBuffer buf = VK_NULL_HANDLE;
+    VkDeviceMemory bmem = VK_NULL_HANDLE, mem = VK_NULL_HANDLE;
+    VkImageCreateInfo ii;
+    VkMemoryRequirements req;
+    VkMemoryAllocateInfo ai;
+    VkImageViewCreateInfo vi;
+    VkBufferImageCopy regions[PS2_TEXHD_MAX_LEVELS];
+    void *map = NULL;
+    if (!u->levels || u->levels > PS2_TEXHD_MAX_LEVELS) return NULL;
+    for (u32 i = 0; i < HD_SLOTS; i++)
+        if (!hd_objs[i].busy) { g = &hd_objs[i]; break; }
+    if (!g) return NULL;
+    u64 t0 = SDL_GetTicksNS(), t1, t2;
+    memset(&ii, 0, sizeof ii);
+    ii.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    ii.imageType = VK_IMAGE_TYPE_2D;
+    ii.format = VK_FORMAT_R8G8B8A8_UNORM;
+    ii.extent.width = u->w;
+    ii.extent.height = u->h;
+    ii.extent.depth = 1;
+    ii.mipLevels = u->levels;
+    ii.arrayLayers = 1;
+    ii.samples = VK_SAMPLE_COUNT_1_BIT;
+    ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ii.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (vkCreateImage(dev, &ii, NULL, &g->image) != VK_SUCCESS) {
+        g->image = VK_NULL_HANDLE;
+        return NULL;
+    }
+    vkGetImageMemoryRequirements(dev, g->image, &req);
+    memset(&ai, 0, sizeof ai);
+    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex = find_mem(req.memoryTypeBits,
+                                  VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (vkAllocateMemory(dev, &ai, NULL, &mem) != VK_SUCCESS) goto fail;
+    g->memory = mem;
+    if (vkBindImageMemory(dev, g->image, g->memory, 0) != VK_SUCCESS) goto fail;
+    memset(&vi, 0, sizeof vi);
+    vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    vi.image = g->image;
+    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vi.format = VK_FORMAT_R8G8B8A8_UNORM;
+    vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    vi.subresourceRange.levelCount = u->levels;
+    vi.subresourceRange.layerCount = 1;
+    if (vkCreateImageView(dev, &vi, NULL, &g->view) != VK_SUCCESS) {
+        g->view = VK_NULL_HANDLE;
+        goto fail;
+    }
+    {   VkSampler smp = (u->flags & PS2_TEXHD_CLAMP) ? sampler_hd_clamp
+                                                     : sampler_mip;
+        if (g->set) rebind_set_s(g->set, g->view, smp);
+        else g->set = alloc_set_s(g->view, smp);
+    }
+    if (!g->set) goto fail;
+    t1 = SDL_GetTicksNS();
+    hd_t_image += t1 - t0;
+    size_t base = 0;
+    VkBuffer src;
+    if (!hd_staging[slot].map && u->bytes <= HD_UPLOAD_PER_FRAME) {
+        void *m = NULL;
+        if (make_buffer(HD_UPLOAD_PER_FRAME, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+                            | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                        &hd_staging[slot].buf, &hd_staging[slot].mem, &m) == 0)
+            hd_staging[slot].map = (u8 *)m;
+    }
+    if (hd_staging[slot].map
+        && u->bytes <= HD_UPLOAD_PER_FRAME - hd_staging[slot].used) {
+        base = hd_staging[slot].used;
+        hd_staging[slot].used += (u->bytes + 255u) & ~(size_t)255u;
+        if (hd_staging[slot].used > HD_UPLOAD_PER_FRAME)
+            hd_staging[slot].used = HD_UPLOAD_PER_FRAME;
+        src = hd_staging[slot].buf;
+        map = hd_staging[slot].map + base;
+    } else {
+        if (make_buffer(u->bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+                            | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                        &buf, &bmem, &map) != 0)
+            goto fail;
+        src = buf;
+    }
+    t2 = SDL_GetTicksNS();
+    hd_t_staging += t2 - t1;
+    memcpy(map, u->pixels, u->bytes);
+    hd_t_copy += SDL_GetTicksNS() - t2;
+    {
+        size_t at = 0;
+        u32 w = u->w, h = u->h;
+        memset(regions, 0, sizeof regions);
+        for (u32 l = 0; l < u->levels; l++) {
+            regions[l].bufferOffset = base + at;
+            regions[l].imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            regions[l].imageSubresource.mipLevel = l;
+            regions[l].imageSubresource.layerCount = 1;
+            regions[l].imageExtent.width = w;
+            regions[l].imageExtent.height = h;
+            regions[l].imageExtent.depth = 1;
+            at += (size_t)w * h * 4u;
+            w = w > 1u ? w / 2u : 1u;
+            h = h > 1u ? h / 2u : 1u;
+        }
+    }
+    barrier_levels(cmd, g->image, 0, u->levels,
+                   VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                   VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, 0,
+                   VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    vkCmdCopyBufferToImage(cmd, src, g->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                           u->levels, regions);
+    barrier_levels(cmd, g->image, 0, u->levels,
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                   VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                   VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
+    if (buf) hd_retire(NULL, buf, bmem);
+    g->busy = 1;
+    return g;
+fail:
+    if (buf) vkDestroyBuffer(dev, buf, NULL);
+    if (bmem) vkFreeMemory(dev, bmem, NULL);
+    hd_destroy(g);
+    return NULL;
+}
+
+/* Time the render thread spends on replacements, for the report. */
+static u64 hd_pump_ns, hd_pump_max_ns;
+static u32 hd_pump_slow;                    /* frames over 4 ms */
+/* PS2_SHOT_AB=1: after each periodic screenshot, draw two frames with the
+ * originals and save a second one beside it, so the two show one view. */
+static int hd_suppress;
+
+/* Once per frame, outside any render pass and before the draws: note what the
+ * frame draws, drop what the budget evicted, upload what is ready. */
+static void hd_pump(VkCommandBuffer cmd, u32 slot) {
+    ps2_texhd_upload u;
+    size_t spent = 0;
+    void *old;
+    u64 began = SDL_GetTicksNS();
+    hd_frame++;
+    hd_collect();
+    hd_staging[slot].used = 0;     /* this slot's fence has been waited for */
+    u64 collected = SDL_GetTicksNS(), used;
+    u32 uploads = 0;
+    size_t uploaded = 0;
+    hd_t_image = hd_t_staging = hd_t_copy = 0;
+    /* About every ten seconds, when speed is being logged: writing it takes
+     * time in the frame. */
+    if (!(hd_frame % 600u) && renderer_speed_enabled()) {
+        ps2_texrep_status rep;
+        ps2_texhd_report();
+        ps2_texrep_get_status(&rep);
+        ps2_log("texhd: render thread work %.2f ms a frame on average, %.1f ms "
+                "worst, %u frames over 4 ms", (double)hd_pump_ns / 1e6 / (double)hd_frame,
+                (double)hd_pump_max_ns / 1e6, hd_pump_slow);
+        if (rep.terrain_files)
+            ps2_log("texrep: %u different ground tiles of the terrain pack drawn; "
+                    "%u of %u ground windows looked up were found",
+                    rep.terrain_matched, rep.terrain_hits, rep.terrain_lookups);
+        ps2_gs_ground_report();
+    }
+    ps2_texhd_new_frame();
+    if (ps2_cfg.texture_replacements)
+        for (u32 i = 0; i < rep_ndraws; i++) {
+            u16 ti = rep_draws[i].tex;
+            if (ti == 0xFFFF || ti >= ntextures) continue;
+            u32 ref = __atomic_load_n(&textures[ti].hd, __ATOMIC_ACQUIRE);
+            if (ref) ps2_texhd_use(ref);
+        }
+    used = SDL_GetTicksNS();
+    while ((old = ps2_texhd_next_evicted()) != NULL)
+        hd_retire((hd_gpu *)old, VK_NULL_HANDLE, VK_NULL_HANDLE);
+    while (spent < HD_UPLOAD_PER_FRAME && uploads < HD_UPLOADS_PER_FRAME
+           && ps2_texhd_next_upload(&u, spent ? HD_UPLOAD_PER_FRAME - spent : 0)) {
+        size_t bytes = u.bytes;
+        ps2_texhd_upload_done(&u, hd_upload(cmd, slot, &u));
+        spent += bytes;
+        uploads++;
+        uploaded += bytes;
+    }
+    u64 took = SDL_GetTicksNS() - began;
+    hd_pump_ns += took;
+    if (took > hd_pump_max_ns) hd_pump_max_ns = took;
+    if (took > 4000000u) hd_pump_slow++;
+    if (took > 15000000u && renderer_speed_enabled()) {
+        static u32 said;
+        if (said++ < 60)
+            ps2_log("texhd: slow frame %llu: %.1f ms = freeing old %.1f, report and "
+                    "draw list %.1f, %u uploads (%.1f MB): image memory %.1f, "
+                    "staging memory %.1f, copy %.1f",
+                    (unsigned long long)hd_frame, (double)took / 1e6,
+                    (double)(collected - began) / 1e6,
+                    (double)(used - collected) / 1e6, uploads,
+                    (double)uploaded / 1048576.0, (double)hd_t_image / 1e6,
+                    (double)hd_t_staging / 1e6, (double)hd_t_copy / 1e6);
+    }
+}
+
+static int tex_stale(u32 ti) {
+    return (s32)((u32)textures[ti].uploaded_gen - textures[ti].owner_gen) < 0;
+}
+
+/* The set a draw samples: the larger replacement once it is on the GPU, else
+ * the game's own pixels. */
+static VkDescriptorSet tex_set_of(u32 ti) {
+    u32 ref = __atomic_load_n(&textures[ti].hd, __ATOMIC_ACQUIRE);
+    if (ref && ps2_cfg.texture_replacements && !hd_suppress) {
+        const hd_gpu *g = (const hd_gpu *)ps2_texhd_gpu(ref);
+        if (g) return g->set;
+    }
+    /* A re-owned slot not uploaded yet (staging full): draw white, not the
+     * previous owner's picture. */
+    if (tex_stale(ti)) return VK_NULL_HANDLE;
+    return textures[ti].set;
+}
+
 /* Whether this frame gets occlusion.  It starts on a field with plenty of geometry
  * (menus and movies have little) and then stays on while there is still some:
  * banking towards sky or sea draws far less, and switching on that one limit made
@@ -3764,6 +4101,8 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
         if (rep_draws[i].tex_rt && rep_draws[i].tex_rt <= RT_SLOTS)
             create_target(&rts[rep_draws[i].tex_rt - 1]);
     }
+
+    hd_pump(cmd, (u32)(fr - frames));
 
     if (ov_enabled()) ov_scan();
 
@@ -3981,8 +4320,8 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
             }
             if (rset) set = rset;
             else if (d->tex != 0xFFFF && d->tex < ntextures
-                     && textures[d->tex].set)
-                set = textures[d->tex].set;
+                     && tex_set_of(d->tex))
+                set = tex_set_of(d->tex);
         }
 
         if (!cur_fb_w) {
@@ -4441,6 +4780,20 @@ static void periodic_shot(void) {
         static const char *const name[3] = { "colour", "ao", "aoonly" };
         if (phase != 0 && phase != 6 && phase != 12) return;
         last = (int)stat_frames;
+        char file[64];
+        snprintf(file, sizeof file, "shot_%06llu_%s.ppm",
+                 (unsigned long long)(stat_frames - (u64)phase), name[phase / 6]);
+        vkDeviceWaitIdle(dev);
+        u32 old = read_w;
+        read_w = swap_w;
+        (void)write_ppm(file, (const u8 *)swap_ptr, 0, 0, swap_w, swap_h);
+        read_w = old;
+        ao_mode();
+        ps2_cfg.ao = phase == 0 ? AO_ON : phase == 6 ? AO_ONLY : AO_OFF;
+        return;
+    }
+    if (phase != 0 && phase != 20) return;
+    last = (int)stat_frames;
     /* Test aid: PS2_SHOT_DEBAND_AB=1 saves, in place of the depth view, the
      * screen 20 presents later with debanding off.  Pause the game for two
      * pictures that differ only in the debanding. */
@@ -4464,20 +4817,6 @@ static void periodic_shot(void) {
         }
         return;
     }
-        char file[64];
-        snprintf(file, sizeof file, "shot_%06llu_%s.ppm",
-                 (unsigned long long)(stat_frames - (u64)phase), name[phase / 6]);
-        vkDeviceWaitIdle(dev);
-        u32 old = read_w;
-        read_w = swap_w;
-        (void)write_ppm(file, (const u8 *)swap_ptr, 0, 0, swap_w, swap_h);
-        read_w = old;
-        ao_mode();
-        ps2_cfg.ao = phase == 0 ? AO_ON : phase == 6 ? AO_ONLY : AO_OFF;
-        return;
-    }
-    if (phase != 0 && phase != 20) return;
-    last = (int)stat_frames;
     char path[64];
     snprintf(path, sizeof path, "shot_%06llu_%s.ppm",
              (unsigned long long)(stat_frames - (u64)phase),
@@ -5621,8 +5960,11 @@ static void rec_one(int topology, const ps2_vk_state *st,
                     const ps2_vk_vertex *v, int n, u32 flags, u32 depth_key) {
     vk_draw *d;
     drawlog_note(topology, st, v, n, depth_key);
-    if (st->tme && !st->tex_rt && st->tex_index < ntextures)
+    if (st->tme && !st->tex_rt && st->tex_index < ntextures) {
         textures[st->tex_index].rec_seq = tex_rec_seq;
+        if (!textures[st->tex_index].rgba && stat_tex_bad_draw++ < 4)
+            ps2_log("vk: texture check: draw uses emptied slot %u", st->tex_index);
+    }
     for (u32 ch = 0; ch < 4; ch++)
         if (((st->fb_mask >> (ch * 8u)) & 255u) == 255u)
             depth_key |= 1u << (5u + ch);
@@ -5646,7 +5988,8 @@ static void rec_one(int topology, const ps2_vk_state *st,
             && d->tex_w == st->tex_w && d->tex_h == st->tex_h
             && d->date == (u16)st->date
             && d->fogcol == st->fogcol
-            && d->wrap == (st->wms | (st->wmt << 2))
+            && d->wrap == (st->wms | (st->wmt << 2)
+                           | (st->native_region ? 0x100u : 0u))
             && d->minu == (u16)st->minu && d->maxu == (u16)st->maxu
             && d->minv == (u16)st->minv && d->maxv == (u16)st->maxv
             && d->scissor[0] == st->scissor[0] && d->scissor[1] == st->scissor[1]
@@ -5799,7 +6142,9 @@ u32 ps2_vk_texture_native(u32 src, u32 x, u32 y, u32 w, u32 h) {
     for (u32 r = 0; r < h; r++)
         memcpy(buf + (size_t)r * w * 4u, px + ((size_t)(y + r) * s->w + x) * 4u,
                (size_t)w * 4u);
+    tex_want_mips = 1;
     idx = ps2_vk_texture(key, hash, buf, w, h);
+    tex_want_mips = 0;
     if (idx == 0xFFFFFFFFu) return idx;
     while ((w >> levels) || (h >> levels)) levels++;
     if (!textures[idx].image) textures[idx].levels = levels;
@@ -5824,15 +6169,34 @@ u32 ps2_vk_texture_native_rgba(u64 key, u32 hash, const u8 *rgba, u32 w, u32 h) 
     idx = ps2_vk_texture_native_find(key, hash, w, h);
     if (idx != 0xFFFFFFFFu) return idx;
     key |= 1ull << 63;
+    tex_want_mips = 1;
     idx = ps2_vk_texture(key, hash, rgba, w, h);
+    tex_want_mips = 0;
     if (idx == 0xFFFFFFFFu) return idx;
     while ((w >> levels) || (h >> levels)) levels++;
     if (!textures[idx].image) textures[idx].levels = levels;
     return textures[idx].levels > 1u ? idx : 0xFFFFFFFFu;
 }
 
+u32 ps2_vk_texture_find(u64 key, u32 hash, u32 w, u32 h) {
+    if (!vk_ready) return 0xFFFFFFFFu;
+    for (s32 i = tex_first(key); i >= 0; i = tex_next[i])
+        if (textures[i].key == key && textures[i].hash == hash
+            && textures[i].w == w && textures[i].h == h) {
+            textures[i].rec_seq = tex_rec_seq;
+            return (u32)i;
+        }
+    return 0xFFFFFFFFu;
+}
+
+/* Callers that kept an index ask this before drawing with it.  A yes counts as a
+ * use, so the entry is not given away between the answer and the draw. */
 int ps2_vk_texture_is(u32 idx, u64 key, u32 hash) {
-    return idx < ntextures && textures[idx].key == key && textures[idx].hash == hash;
+    if (idx >= ntextures || !textures[idx].rgba || textures[idx].key != key
+        || textures[idx].hash != hash)
+        return 0;
+    textures[idx].rec_seq = tex_rec_seq;
+    return 1;
 }
 
 const u8 *ps2_vk_texture_pixels(u32 idx) {
@@ -5844,9 +6208,101 @@ void ps2_vk_texture_size(u32 idx, u32 *w, u32 *h) {
     *h = idx < ntextures ? textures[idx].h : 0u;
 }
 
+static size_t tex_limit(void) {
+    static size_t limit;
+    if (!limit) {                  /* PS2_TEX_STORE_MB: a small store, for tests */
+        const char *e = getenv("PS2_TEX_STORE_MB");
+        long mb = e ? strtol(e, NULL, 0) : 0;
+        limit = mb > 0 && mb < 4000 ? (size_t)mb << 20 : (size_t)VK_TEX_BYTES;
+    }
+    return limit;
+}
+
+/* Fields taken by the renderer since the texture was last used: tex_rec_seq does
+ * not advance while a list is still waiting to be drawn. */
+static u32 tex_age(u32 i) { return tex_rec_seq - textures[i].rec_seq; }
+
+static u32 tex_min_age(void) {
+    static int age = -1;
+    if (age < 0) {                 /* PS2_TEX_STORE_AGE=0: no protection, to
+                                    * show that the check catches it */
+        const char *e = getenv("PS2_TEX_STORE_AGE");
+        age = e ? (int)strtol(e, NULL, 0) : (int)TEX_MIN_AGE;
+    }
+    return (u32)age;
+}
+
+static void tex_check_giveup(u32 i) {
+    int used = 0;
+    if (!tex_check_on()) return;
+    for (u32 k = 0; k < rec_ndraws && !used; k++) used = rec_draws[k].tex == i;
+    pthread_mutex_lock(&list_lock);
+    if (frame_requested && pub_draws)
+        for (u32 k = 0; k < pub_ndraws && !used; k++) used = pub_draws[k].tex == i;
+    pthread_mutex_unlock(&list_lock);
+    if (used && stat_tex_bad_giveup++ < 4)
+        ps2_log("vk: texture check: slot %u given up while a list still draws it", i);
+}
+
+/* Drops a texture's pixels.  The slot keeps its GPU image and descriptor set. */
+static void tex_empty(u32 i) {
+    vk_texture *t = &textures[i];
+    size_t bytes = (size_t)t->w * t->h * 4u;
+    tex_check_giveup(i);
+    tex_index_remove(i);
+    tex_bytes -= bytes * (t->rgba_alt ? 2u : 1u);
+    free(t->rgba_alt);
+    t->rgba_alt = NULL;
+    {   u8 *old = t->rgba;
+        __atomic_store_n(&t->rgba, (u8 *)NULL, __ATOMIC_RELEASE);
+        free(old);
+    }
+    __atomic_store_n(&t->hd, 0u, __ATOMIC_RELEASE);
+    t->key = 0;
+    t->hash = 0;
+}
+
+static int tex_older(const void *a, const void *b) {
+    u32 x = tex_age(*(const u32 *)a), y = tex_age(*(const u32 *)b);
+    return x < y ? 1 : x > y ? -1 : 0;
+}
+
+/* Empties the longest-unused textures until `need` more bytes fit with an eighth
+ * of the store to spare, so that this does not run for every new texture. */
+static void tex_trim(size_t need) {
+    static u32 order[VK_MAX_TEXTURES];
+    size_t target = tex_limit() - tex_limit() / 8u;
+    u32 n = 0;
+    for (u32 i = 0; i < ntextures; i++)
+        if (textures[i].rgba && tex_age(i) > tex_min_age()) order[n++] = i;
+    qsort(order, n, sizeof order[0], tex_older);
+    for (u32 k = 0; k < n && tex_bytes + need > target; k++) {
+        tex_empty(order[k]);
+        stat_tex_emptied++;
+    }
+}
+
+/* Slots a new w x h texture could take over, with a fitting GPU image: `old` is
+ * the longest-unused one that still holds pixels, `hollow` one already emptied. */
+static void tex_candidates(u32 w, u32 h, u32 *old, u32 *hollow) {
+    u32 oldest = tex_min_age(), found = 0;
+    *old = *hollow = 0xFFFFFFFFu;
+    for (u32 i = 0; i < ntextures; i++) {
+        const vk_texture *t = &textures[i];
+        if (t->w != w || t->h != h || (t->levels > 1u) != tex_want_mips) continue;
+        if (!t->rgba) {
+            *hollow = i;
+        } else if (tex_age(i) > oldest || (!found && !tex_min_age())) {
+            found = 1;
+            oldest = tex_age(i);
+            *old = i;
+        }
+    }
+}
+
 u32 ps2_vk_texture(u64 key, u32 hash, const u8 *rgba, u32 w, u32 h) {
     size_t bytes = (size_t)w * h * 4u;
-    u32 i, spare = 0xFFFFFFFFu;
+    u32 i, spare = 0xFFFFFFFFu, old, hollow;
     if (!vk_ready || !w || !h) return 0xFFFFFFFFu;
     ps2_texdump_offer(key, hash, rgba, w, h);
     for (s32 c = tex_first(key); c >= 0; c = tex_next[c]) {
@@ -5857,9 +6313,16 @@ u32 ps2_vk_texture(u64 key, u32 hash, const u8 *rgba, u32 w, u32 h) {
             textures[i].rec_seq = tex_rec_seq;
             return i;
         }
-        if (spare == 0xFFFFFFFFu && textures[i].rgba
-            && (u32)(tex_rec_seq - textures[i].rec_seq) > 2u)
+        if (spare == 0xFFFFFFFFu && textures[i].rgba && tex_age(i) > 2u)
             spare = i;
+    }
+    /* The second copy is only made for entries that get a new version. */
+    if (spare != 0xFFFFFFFFu && !textures[spare].rgba_alt) {
+        if (tex_bytes + bytes <= tex_limit()
+            && (textures[spare].rgba_alt = (u8 *)malloc(bytes)) != NULL)
+            tex_bytes += bytes;
+        else
+            spare = 0xFFFFFFFFu;
     }
     if (spare != 0xFFFFFFFFu) {
         i = spare;
@@ -5870,43 +6333,72 @@ u32 ps2_vk_texture(u64 key, u32 hash, const u8 *rgba, u32 w, u32 h) {
         }
         textures[i].hash = hash;
         textures[i].rec_seq = tex_rec_seq;
+        __atomic_store_n(&textures[i].hd, 0u, __ATOMIC_RELEASE);
         __atomic_add_fetch(&textures[i].generation, 1, __ATOMIC_RELEASE);
         return i;
     }
-    if (ntextures >= VK_MAX_TEXTURES || tex_bytes + bytes * 2u > VK_TEX_BYTES) {
+    tex_candidates(w, h, &old, &hollow);
+    if (tex_bytes + bytes > tex_limit() && old != 0xFFFFFFFFu) {
         static int said;
         if (!said) {
             said = 1;
-            ps2_log("vk: decoded-texture store exhausted -- %u textures, "
-                    "%.1f MB of %u MB, and a %ux%u one did not fit.  EVERY new "
-                    "texture from here on will be dropped and the draws using "
-                    "them will render untextured (white).",
+            ps2_log("vk: decoded-texture store full (%u slots, %.1f MB); "
+                    "textures not drawn lately now make room for new ones",
+                    ntextures, (double)tex_bytes / (1024.0 * 1024.0));
+        }
+        tex_empty(old);
+        stat_tex_recycled++;
+        hollow = old;
+    }
+    if (tex_bytes + bytes > tex_limit()
+        || (hollow == 0xFFFFFFFFu && ntextures >= VK_MAX_TEXTURES)) {
+        tex_trim(bytes);
+        tex_candidates(w, h, &old, &hollow);
+    }
+    if (tex_bytes + bytes > tex_limit()
+        || (hollow == 0xFFFFFFFFu && ntextures >= VK_MAX_TEXTURES)) {
+        static int said;
+        stat_tex_refused++;
+        if (!said) {
+            said = 1;
+            ps2_log("vk: decoded-texture store exhausted -- %u slots, %.1f MB of "
+                    "%.0f MB, nothing old enough to give up, and a %ux%u one did "
+                    "not fit.  Draws using it render untextured (white).",
                     ntextures, (double)tex_bytes / (1024.0 * 1024.0),
-                    (unsigned)(VK_TEX_BYTES >> 20), w, h);
+                    (double)tex_limit() / (1024.0 * 1024.0), w, h);
         }
         return 0xFFFFFFFFu;
     }
-    i = ntextures++;
+    {   u8 *px = (u8 *)malloc(bytes);
+        if (!px) return 0xFFFFFFFFu;
+        memcpy(px, rgba, bytes);
+        i = hollow != 0xFFFFFFFFu ? hollow : ntextures;
+        if (i == ntextures) {
+            textures[i].levels = 0;
+            textures[i].uploaded_gen = 0;
+        }
+        textures[i].w = w;
+        textures[i].h = h;
+        textures[i].owner_gen = textures[i].generation + 1u;
+        __atomic_store_n(&textures[i].rgba, px, __ATOMIC_RELEASE);
+    }
     textures[i].key = key;
     textures[i].hash = hash;
-    textures[i].w = w;
-    textures[i].h = h;
-    textures[i].rgba = (u8 *)malloc(bytes);
-    textures[i].rgba_alt = (u8 *)malloc(bytes);
-    if (!textures[i].rgba || !textures[i].rgba_alt) {
-        free(textures[i].rgba);
-        free(textures[i].rgba_alt);
-        textures[i].rgba = textures[i].rgba_alt = NULL;
-        ntextures--;
-        return 0xFFFFFFFFu;
-    }
-    memcpy(textures[i].rgba, rgba, bytes);
-    tex_index_add(i);
-    textures[i].uploaded_gen = 0;
     textures[i].rec_seq = tex_rec_seq;
-    __atomic_store_n(&textures[i].generation, 1u, __ATOMIC_RELEASE);
-    tex_bytes += bytes * 2u;
+    if (i == ntextures) ntextures++;
+    tex_index_add(i);
+    /* Counting on from the slot's last version makes the renderer upload again. */
+    __atomic_add_fetch(&textures[i].generation, 1, __ATOMIC_RELEASE);
+    tex_bytes += bytes;
     return i;
+}
+
+void ps2_vk_texture_replace(u32 idx, u32 ref) {
+    if (idx >= ntextures) return;
+    if (ref)
+        ps2_texhd_set_original(ref, textures[idx].rgba,
+                               textures[idx].w, textures[idx].h);
+    __atomic_store_n(&textures[idx].hd, ref, __ATOMIC_RELEASE);
 }
 
 void ps2_vk_invalidate(u32 base, u32 size) {
@@ -5949,7 +6441,18 @@ int ps2_vk_present(u32 disp_x, u32 disp_y, u32 disp_w, u32 disp_h, u32 rt) {
             const char *e = getenv("PS2_SHOT_EVERY");
             shot_every = e ? strtol(e, NULL, 0) : 0;
         }
+        static int ab = -1;
+        static u64 ab_of;
+        if (ab < 0) ab = getenv("PS2_SHOT_AB") != NULL;
+        if (hd_suppress && shot_calls == ab_of + 3u) {
+            char nm[64];
+            snprintf(nm, sizeof nm, "out/shot_%06llu_orig.ppm",
+                     (unsigned long long)ab_of);
+            ps2_vk_screenshot(nm);
+            hd_suppress = 0;
+        }
         if (shot_every > 0 && (shot_calls % (u64)shot_every) == 0) {
+            if (ab) { hd_suppress = 1; ab_of = shot_calls; }
             char nm[64];
             snprintf(nm, sizeof nm, "out/shot_%06llu.ppm",
                      (unsigned long long)shot_calls);
@@ -6053,6 +6556,17 @@ void ps2_video_report(void) {
             (unsigned long long)stat_frames, (unsigned long long)stat_draws,
             (unsigned long long)stat_verts, (unsigned long long)stat_texuploads,
             ntextures, (double)tex_bytes / (1024.0 * 1024.0));
+    ps2_log("vk: texture store: limit %.0f MB; %llu slots reused for a new texture "
+            "of the same size, %llu others emptied for room, %llu textures refused",
+            (double)tex_limit() / (1024.0 * 1024.0),
+            (unsigned long long)stat_tex_recycled,
+            (unsigned long long)stat_tex_emptied,
+            (unsigned long long)stat_tex_refused);
+    if (tex_check_on())
+        ps2_log("vk: texture check: %llu slots given up while still drawn, "
+                "%llu draws of an emptied slot",
+                (unsigned long long)stat_tex_bad_giveup,
+                (unsigned long long)stat_tex_bad_draw);
     {   VkDeviceSize used = 0;
         for (u32 i = 0; i < ntexmem; i++) used += texmem[i].used;
         ps2_log("vk: %u pipelines (%llu built ahead from earlier sessions, cache %s); "

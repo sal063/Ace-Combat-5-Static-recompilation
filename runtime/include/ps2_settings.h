@@ -45,6 +45,10 @@ typedef struct ps2_settings {
     int   ao;            /* 0 off, 1 on, 2 shading only (AC Zero experiment) */
     float ao_strength;   /* the most a pixel is darkened, 0..1 */
     int   texture_replacements;   /* use files in texture_replacements */
+    int   texture_budget_mb;      /* GPU memory for larger replacements */
+    int   texture_max_scale;      /* largest side, times the original's */
+    int   record_seen_textures;   /* write _index/<id>_seen.csv (ps2_texseen.h) */
+    int   texture_pack_autoscan;  /* look for changed packs every few seconds */
     int   scale_filter;
     int   debug_views;   /* 1: F2 and F3 cycle the depth views */
     float brightness;

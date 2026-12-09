@@ -292,6 +292,28 @@ int main(void) {
         CHECK(ps2_r32(0x00440828u) == 0x12345678u, "patch overwrote an unexpected value");
     }
 
+    {
+        ps2_settings d;
+        ps2_settings_defaults(&d);
+        CHECK(d.record_seen_textures == 0 && d.texture_pack_autoscan == 0,
+              "texture pack options are not off by default");
+        ps2_settings_defaults(&ps2_cfg);
+        ps2_cfg.record_seen_textures = 1;
+        ps2_cfg.texture_pack_autoscan = 1;
+        ps2_settings_save();
+        ps2_settings_defaults(&ps2_cfg);
+        ps2_settings_load();
+        CHECK(ps2_cfg.record_seen_textures == 1 && ps2_cfg.texture_pack_autoscan == 1,
+              "texture pack options did not survive a save and load");
+        FILE *f = fopen(ps2_settings_path(), "w");
+        fprintf(f, "[graphics]\nrecord_seen_textures = 7\ntexture_pack_autoscan = -2\n");
+        fclose(f);
+        ps2_settings_load();
+        CHECK(ps2_cfg.record_seen_textures == 1 && ps2_cfg.texture_pack_autoscan == 0,
+              "texture pack options were not clamped (%d, %d)", ps2_cfg.record_seen_textures,
+              ps2_cfg.texture_pack_autoscan);
+    }
+
     printf("settings test: %s\n", fails ? "FAILED" : "all checks passed");
     return fails ? 1 : 0;
 }

@@ -61,7 +61,7 @@ for t in range(-100,100):assert ((t%8)+8)%8==t%8
 s=Path('runtime/shaders/gs.frag').read_text()
 assert 'flat in uint v_round_uv' in s
 assert 'sample_region_repeat(unwrapped_tc)' in s
-assert 'ad >= 1.0' in s
+assert '(dst.a >= 1.0) != datm' in s
 u = 0.3 - 0.5
 assert (math.floor(u % 128), math.floor(u % 128) + 1) == (127, 128)
 assert (math.floor(u) % 128, (math.floor(u) + 1) % 128) == (127, 0)
@@ -109,7 +109,7 @@ U = lambda x: 56 + (x - 283) * 57 / 56
 assert math.floor(U(338) + 1 / 1024) == 111
 assert any(math.floor(U(338 + (m + 0.5) / 4 - 0.5) + 1 / 1024) == 112 for m in range(4))
 assert 'sample_region_repeat_up(unwrapped_tc)' in s and 'RUV_SPRITE' in s
-assert 'if (point && (sprite || rt_up))' in s
+assert 'if (point && (sprite || rt_up) && !hdtex)' in s
 def row13_weight(v, half):
     t = v - 0.5 if half else v
     lo = math.floor(t)

@@ -137,6 +137,13 @@ u32  ps2_vk_texture_native_find(u64 key, u32 hash, u32 w, u32 h);
 u32  ps2_vk_texture_native_rgba(u64 key, u32 hash, const u8 *rgba, u32 w, u32 h);
 const u8 *ps2_vk_texture_pixels(u32 idx);
 void ps2_vk_texture_size(u32 idx, u32 *w, u32 *h);
+/* The entry already stored under this key, version, and size, or 0xFFFFFFFF. */
+u32  ps2_vk_texture_find(u64 key, u32 hash, u32 w, u32 h);
+/* Records (or clears, with 0) the larger replacement for an entry, a
+ * ps2_texhd reference.  Draws sample it once it is on the GPU. */
+void ps2_vk_texture_replace(u32 idx, u32 ref);
+/* In ps2_gs.c: how much whole-page ground was given a tile replacement. */
+void ps2_gs_ground_report(void);
 
 void ps2_vk_invalidate(u32 base, u32 size);
 

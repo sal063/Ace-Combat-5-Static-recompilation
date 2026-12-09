@@ -176,7 +176,13 @@ void ps2_settings_defaults(ps2_settings *s) {
     s->deband = 0;
     s->ao = 1;
     s->ao_strength = 0.4f;
+    s->ao = 1;
+    s->ao_strength = 0.4f;
     s->texture_replacements = 1;
+    s->texture_budget_mb = 512;
+    s->texture_max_scale = 4;
+    s->record_seen_textures = 0;
+    s->texture_pack_autoscan = 0;
     s->window_mode = PS2_WIN_WINDOWED;
     s->fullscreen_type = PS2_WIN_BORDERLESS;
     s->window_w = 1280;
@@ -220,6 +226,10 @@ static void sanitize(ps2_settings *s) {
     s->ao = clampi(s->ao, 0, 2);
     s->ao_strength = clampf(s->ao_strength, 0.0f, 1.0f);
     s->texture_replacements = clampi(s->texture_replacements, 0, 1);
+    s->texture_budget_mb = clampi(s->texture_budget_mb, 0, 4096);
+    s->texture_max_scale = clampi(s->texture_max_scale, 1, 4);
+    s->record_seen_textures = clampi(s->record_seen_textures, 0, 1);
+    s->texture_pack_autoscan = clampi(s->texture_pack_autoscan, 0, 1);
     s->debug_views = s->debug_views != 0;
     s->window_mode = clampi(s->window_mode, 0, 2);
     if (s->fullscreen_type != PS2_WIN_EXCLUSIVE) s->fullscreen_type = PS2_WIN_BORDERLESS;
@@ -279,6 +289,14 @@ static const cfg_field fields[] = {
     FF("postfx", "ao_strength", ao_strength, "0..1"),
     FI("graphics", "texture_replacements", texture_replacements,
        "1 use the files in texture_replacements"),
+    FI("graphics", "texture_budget_mb", texture_budget_mb,
+       "memory for replacements larger than the original, 0..4096 MB; 0 off"),
+    FI("graphics", "texture_max_scale", texture_max_scale,
+       "shrink larger replacements to this many times the original: 1, 2, or 4"),
+    FI("graphics", "record_seen_textures", record_seen_textures,
+       "1 list every replacement name the game uses in texture_replacements/_index"),
+    FI("graphics", "texture_pack_autoscan", texture_pack_autoscan,
+       "1 look for added, removed, or changed pack files every few seconds"),
     FI("display", "window_mode", window_mode, "0 windowed, 1 borderless fullscreen, 2 exclusive fullscreen"),
     FI("display", "fullscreen_type", fullscreen_type, "what F11 enters: 1 borderless, 2 exclusive"),
     FI("display", "window_width", window_w, "windowed size in pixels"),

@@ -74,6 +74,9 @@ set(RUNTIME_SOURCES
     runtime/src/ps2_lua.c
     runtime/src/ps2_texdump.c
     runtime/src/ps2_texrep.c
+    runtime/src/ps2_texseen.c
+    runtime/src/ps2_texhd.c
+    runtime/src/ps2_wic.c
     runtime/src/ps2_ui.cpp
     runtime/src/rn/rn_census.c
     runtime/src/rn/rn_2d.c
@@ -131,6 +134,10 @@ set_source_files_properties(runtime/src/ps2_texrep.c PROPERTIES
 target_link_libraries(${PS2_GAME} PRIVATE Threads::Threads m ${CMAKE_DL_LIBS}
                                   ${SDL3_LIBRARIES} Vulkan::Vulkan lua54 ${PS2_ZLIB})
 target_link_options(${PS2_GAME} PRIVATE -static-libstdc++ -static-libgcc)
+if(WIN32)
+  # Windows' imaging component, for JPEG replacement textures.
+  target_link_libraries(${PS2_GAME} PRIVATE windowscodecs ole32 uuid)
+endif()
 
 option(PS2_HOOK_ENTRIES "patchable entry sleds in generated code, for mod hooks" ON)
 set(GEN_COMPILE_OPTIONS "${GEN_OPT}" "-DPS2_GENERATED_CODE=1")
