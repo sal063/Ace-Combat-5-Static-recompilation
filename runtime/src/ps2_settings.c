@@ -173,6 +173,8 @@ void ps2_settings_defaults(ps2_settings *s) {
     s->contrast = 1.0f;
     s->gamma = 1.0f;
     s->saturation = 1.0f;
+    s->ao = 1;
+    s->ao_strength = 0.4f;
     s->window_mode = PS2_WIN_WINDOWED;
     s->fullscreen_type = PS2_WIN_BORDERLESS;
     s->window_w = 1280;
@@ -211,6 +213,8 @@ static void sanitize(ps2_settings *s) {
     s->contrast = clampf(s->contrast, 0.5f, 1.5f);
     s->gamma = clampf(s->gamma, 0.5f, 2.0f);
     s->saturation = clampf(s->saturation, 0.0f, 2.0f);
+    s->ao = clampi(s->ao, 0, 2);
+    s->ao_strength = clampf(s->ao_strength, 0.0f, 1.0f);
     s->debug_views = s->debug_views != 0;
     s->window_mode = clampi(s->window_mode, 0, 2);
     if (s->fullscreen_type != PS2_WIN_EXCLUSIVE) s->fullscreen_type = PS2_WIN_BORDERLESS;
@@ -264,6 +268,8 @@ static const cfg_field fields[] = {
     FF("postfx", "contrast", contrast, "0.5..1.5"),
     FF("postfx", "gamma", gamma, "0.5..2.0"),
     FF("postfx", "saturation", saturation, "0..2"),
+    FI("postfx", "ambient_occlusion", ao, "experimental: 0 off, 1 on, 2 shading only"),
+    FF("postfx", "ao_strength", ao_strength, "0..1"),
     FI("display", "window_mode", window_mode, "0 windowed, 1 borderless fullscreen, 2 exclusive fullscreen"),
     FI("display", "fullscreen_type", fullscreen_type, "what F11 enters: 1 borderless, 2 exclusive"),
     FI("display", "window_width", window_w, "windowed size in pixels"),

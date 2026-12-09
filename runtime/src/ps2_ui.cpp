@@ -503,6 +503,18 @@ void internal_res_control() {
     internal_res_status();
 }
 
+void ao_controls() {
+    static const char *const AO[] = { "Off", "On", "Shading only (to check it)" };
+    if (ImGui::Combo("Ambient occlusion", &ps2_cfg.ao, AO, 3)) changed(0);
+    help("Experimental. Darkens creases in the 3D scene, such as terrain folds. "
+         "The HUD, clouds, and sky are not shaded. Tuned on one mission so far; "
+         "menus and the hangar may look outlined. F1 cycles the same setting.");
+    if (ps2_cfg.ao != 0
+        && ImGui::SliderFloat("Occlusion strength", &ps2_cfg.ao_strength,
+                              0.0f, 1.0f, "%.2f"))
+        changed(0);
+}
+
 void tab_quick() {
     ImGuiStyle &st = ImGui::GetStyle();
     ImGui::SeparatorText("Graphics quality");
@@ -535,6 +547,7 @@ void tab_quick() {
     present_controls();
     bool fps = ps2_cfg.show_fps != 0;
     if (ImGui::Checkbox("Show FPS counter", &fps)) { ps2_cfg.show_fps = fps; changed(0); }
+    ao_controls();
 
     ImGui::SeparatorText("Controls");
     if (ImGui::Button("Keyboard bindings")) g_want_tab = TAB_KEYBOARD;
@@ -642,6 +655,7 @@ void tab_post() {
     if (ImGui::SliderFloat("Sharpening", &ps2_cfg.sharpen, 0.0f, 1.0f, "%.2f")) gfx_changed(0);
     help("Contrast-limited sharpening of the final picture. Counteracts the softness of "
          "scaling 640x448 up to a large window.");
+    ao_controls();
 
     ImGui::SeparatorText("Colour");
     bool c = false;

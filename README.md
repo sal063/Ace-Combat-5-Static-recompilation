@@ -154,6 +154,7 @@ Other keys:
 - **F4** opens and closes the settings menu
 - **F11** or **Alt+Enter** toggles fullscreen
 - **Esc** quits, or closes the settings menu if it's open
+- **F1** cycles ambient occlusion: off, on, and occlusion only
 - **F2** and **F3** are depth views for debugging: F3 cycles off, grey, and bands, and F2 picks which buffer is shown. They are off unless you tick **Cycle debug views** in the Keyboard tab or set `debug_views = 1` under `[input]` in the settings file
 - **F6 to F10** are debugging hotkeys (captures and state dumps), you can ignore them
 
@@ -176,6 +177,12 @@ To name files inside `DATA.PAC` you need `config/pac_names.txt`, which is alread
 If the game misbehaves, set `PS2_NO_MODS=1` first. That turns the whole mod layer off, and if the problem is still there, it isn't a mod. `PS2_MOD_DIR` loads mods from a different folder. The log ends with a summary of every mod, conflict, hook and patch.
 
 `tests/mods` has the mods I test the mod layer with. `python tools/make_test_mods.py` adds the ones that need files from your own disc, because those can't be in the repo.
+
+## Picture and sound
+
+These are in the settings menu (F4).
+
+**Ambient occlusion** (experimental) darkens creases in the 3D scene, such as terrain folds. The HUD, clouds, and sky are not shaded.
 
 ## Optional: recompile the VU1 microprograms as well
 

@@ -410,7 +410,10 @@ typedef struct {
     u32   mesh_pad;
 } gs_push;
 
-typedef struct { float map[4]; float bound[4]; float opts[4]; float grade[4]; } present_push;
+typedef struct {
+    float map[4]; float bound[4]; float opts[4]; float grade[4];
+    float deband[4];        /* ao.frag's "test" in x; the final pass's own use comes later */
+} present_push;
 
 /* Debug view of scene depth (F3 cycles, F2 picks the buffer; PS2_DEPTH_VIEW=1|2
  * starts in a mode).  Values match what present.frag reads from grade.w. */
@@ -418,6 +421,34 @@ enum { DEPTH_VIEW_OFF, DEPTH_VIEW_GREY, DEPTH_VIEW_BANDS, DEPTH_VIEW_MODES };
 static int depth_view_mode = -1;
 static int depth_view_pick = -1;      /* target slot, or -1 to choose */
 static u32 depth_view_auto;           /* depth target the 3D scene used most */
+static int depth_view_log;            /* list the next frame's depth writes */
+
+/* Experimental ambient occlusion (shaders/ao.frag).  F1 cycles; PS2_AO=1|2.
+ * Tuning: PS2_AO_RADIUS (native pixels), PS2_AO_STRENGTH, PS2_AO_BIAS,
+ * PS2_AO_DARK (most darkening, 0..1), PS2_AO_FADE_FAR, PS2_AO_FADE_NEAR,
+ * PS2_AO_FOG (fog factor for full strength, 0 ignores the game's fog; AC Zero),
+ * PS2_AO_FOG_LOG=N (log the sampled fog curve every Nth pass), */
+enum { AO_OFF, AO_ON, AO_ONLY, AO_MODES };
+static VkShaderModule ao_fs;
+static VkPipeline ao_pipe[2];         /* multiply into the scene, replace it */
+
+static int ao_mode(void) {
+    static int read_env;
+    if (!read_env) {
+        const char *e = getenv("PS2_AO");
+        read_env = 1;
+        if (e) {
+            int v = atoi(e);
+            ps2_cfg.ao = v > 0 && v < AO_MODES ? v : AO_OFF;
+        }
+    }
+    return ps2_cfg.ao;
+}
+
+static float ao_env(const char *name, float dflt) {
+    const char *e = getenv(name);
+    return e ? (float)atof(e) : dflt;
+}
 
 static int depth_view(void) {
     static int allowed;
@@ -1760,6 +1791,8 @@ static int vk_init(void) {
     present_vs = load_spv(spv);
     snprintf(spv, sizeof(spv), "%s/present.frag.spv", base);
     present_fs = load_spv(spv);
+    snprintf(spv, sizeof(spv), "%s/ao.frag.spv", base);
+    ao_fs = load_spv(spv);
     if (!gs_vs || !gs_fs || !present_vs || !present_fs) {
         ps2_log("vk: shader modules missing (looked in '%s')", base);
         return -1;
@@ -1971,6 +2004,27 @@ static int vk_init(void) {
         gp.layout = present_layout;
         VKCHK(vkCreateGraphicsPipelines(dev, pipe_cache, 1, &gp, NULL,
                                         &present_pipe));
+        if (ao_fs) {
+            VkFormat target = VK_FORMAT_R8G8B8A8_UNORM;
+            st[1].module = ao_fs;
+            rci.pColorAttachmentFormats = &target;
+            cba.colorWriteMask = 0x7;       /* the game reads alpha later */
+            cba.srcColorBlendFactor = VK_BLEND_FACTOR_DST_COLOR;
+            cba.dstColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+            cba.colorBlendOp = VK_BLEND_OP_ADD;
+            cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+            cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+            cba.alphaBlendOp = VK_BLEND_OP_ADD;
+            for (int m = 0; m < 2; m++) {
+                cba.blendEnable = m == 0;
+                VKCHK(vkCreateGraphicsPipelines(dev, pipe_cache, 1, &gp, NULL,
+                                                &ao_pipe[m]));
+            }
+            memset(&cba, 0, sizeof(cba));
+            cba.colorWriteMask = 0xF;
+            rci.pColorAttachmentFormats = &swap_format;
+            st[1].module = present_fs;
+        }
 
         {   VkFormat rgba8 = VK_FORMAT_R8G8B8A8_UNORM;
             VkPushConstantRange r;
@@ -2962,6 +3016,201 @@ static void ov_bbox(const vk_draw *d, s32 *x0, s32 *y0, s32 *x1, s32 *y1) {
     if (*y1 >= OV_CH) *y1 = OV_CH - 1;
 }
 
+/* Distance fog for the AO pass.  AC Zero hazes its terrain
+ * with the GS's per-vertex fog (1 = none, 0 = only fog colour), which is mixed
+ * in by the same draws that write the depth, so the AO pass runs on top of it.
+ * Each frame the fog is sampled from those draws' vertices as a curve over
+ * depth, so it follows whatever the current mission sets.  The knots are evenly
+ * spaced in log2(depth); ao.frag uses the same spacing. */
+#define AO_FOG_KNOTS 16
+#define AO_FOG_LOG_FAR  (-17.0f)         /* log2(depth) of the first knot */
+#define AO_FOG_LOG_NEAR (-7.0f)          /* and of the last */
+#define AO_FOG_MIN_VERTS 600u            /* fewer: treat the scene as fog-free */
+
+static u8 ao_fog_curve[AO_FOG_KNOTS];    /* fog factor, 0..255, far to near */
+static int ao_fog_on;
+
+/* Looks at the scene draws before `end`: depth-tested, depth-writing geometry
+ * on the occluded colour and depth targets. */
+static void ao_fog_sample(u32 end, u32 color, u32 depth) {
+    float sum[AO_FOG_KNOTS] = { 0 }, weight[AO_FOG_KNOTS] = { 0 };
+    u32 verts = 0;
+    ao_fog_on = 0;
+    for (u32 i = 0; i < end && i < rep_ndraws; i++) {
+        const vk_draw *d = &rep_draws[i];
+        u32 z = d->zrt < RT_SLOTS ? d->zrt : d->rt;
+        if (z != depth || d->rt != color || d->native == PS2_VK_NATIVE_MESH
+            || !((d->depth >> 2) & 1u) || (d->depth & 3u) < 2u
+            || !((d->frag_flags >> 16) & 1u))   /* GS fog enabled */
+            continue;
+        for (u32 k = 0; k < d->count; k++) {
+            const ps2_vk_vertex *v = &rep_verts[d->first + k];
+            if (!(v->z > 0.0f)) continue;
+            float x = (log2f(v->z) - AO_FOG_LOG_FAR)
+                      * ((AO_FOG_KNOTS - 1) / (AO_FOG_LOG_NEAR - AO_FOG_LOG_FAR));
+            if (x < 0.0f) x = 0.0f;
+            if (x > AO_FOG_KNOTS - 1) x = AO_FOG_KNOTS - 1;
+            int a = (int)x;
+            if (a > AO_FOG_KNOTS - 2) a = AO_FOG_KNOTS - 2;
+            float t = x - (float)a;
+            float fog = v->fog < 0.0f ? 0.0f : v->fog > 1.0f ? 1.0f : v->fog;
+            sum[a] += (1.0f - t) * fog;
+            weight[a] += 1.0f - t;
+            sum[a + 1] += t * fog;
+            weight[a + 1] += t;
+            verts++;
+        }
+    }
+    if (verts < AO_FOG_MIN_VERTS) return;
+    /* Fog can only grow with distance: pool neighbouring knots that say
+     * otherwise (weighted, so a few odd vertices cannot bend the curve). */
+    float val[AO_FOG_KNOTS], wt[AO_FOG_KNOTS];
+    int first[AO_FOG_KNOTS], n = 0;
+    for (int i = 0; i < AO_FOG_KNOTS; i++) {
+        if (weight[i] < 4.0f) continue;      /* too little to say anything */
+        val[n] = sum[i] / weight[i];
+        wt[n] = weight[i];
+        first[n++] = i;
+        while (n > 1 && val[n - 2] > val[n - 1]) {
+            val[n - 2] = (val[n - 2] * wt[n - 2] + val[n - 1] * wt[n - 1])
+                         / (wt[n - 2] + wt[n - 1]);
+            wt[n - 2] += wt[n - 1];
+            n--;
+        }
+    }
+    if (!n) return;
+    /* Fill every knot: pooled value where sampled, straight lines across gaps,
+     * and the end values held beyond the sampled depths. */
+    float knot[AO_FOG_KNOTS];
+    int block = 0, last = -1;
+    for (int i = 0; i < AO_FOG_KNOTS; i++) {
+        if (weight[i] < 4.0f) continue;
+        while (block + 1 < n && i >= first[block + 1]) block++;
+        knot[i] = val[block];
+        if (last < 0)
+            for (int j = 0; j < i; j++) knot[j] = knot[i];
+        else
+            for (int j = last + 1; j < i; j++)
+                knot[j] = knot[last] + (knot[i] - knot[last])
+                          * (float)(j - last) / (float)(i - last);
+        last = i;
+    }
+    for (int j = last + 1; j < AO_FOG_KNOTS; j++) knot[j] = knot[last];
+    for (int i = 0; i < AO_FOG_KNOTS; i++)
+        ao_fog_curve[i] = (u8)(knot[i] * 255.0f + 0.5f);
+    ao_fog_on = 1;
+    static int log_every = -1, calls;
+    if (log_every < 0) {
+        const char *e = getenv("PS2_AO_FOG_LOG");
+        log_every = e ? atoi(e) : 0;
+    }
+    if (log_every > 0 && calls++ % log_every == 0) {
+        char line[AO_FOG_KNOTS * 4 + 1];
+        for (int i = 0; i < AO_FOG_KNOTS; i++)
+            snprintf(line + 4 * i, 5, " %3u", ao_fog_curve[i]);
+        ps2_log("ao-fog: field %llu, %u fogged vertices, far to near:%s",
+                (unsigned long long)stat_frames, verts, line);
+    }
+}
+
+/* Darken creases in `t` using the depth in `zt`.  Uses its own rendering; the
+ * caller must forget whatever it had bound. */
+static void ao_pass(VkCommandBuffer cmd, vk_target *t, vk_target *zt) {
+    VkRenderingAttachmentInfo col;
+    VkRenderingInfo ri;
+    VkViewport vp;
+    VkRect2D sc;
+    present_push pp;
+    int m = ao_mode() == AO_ONLY;
+    /* t and zt are often the same slot: only its colour is attached here. */
+    if (!ao_pipe[m]
+        || t->layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+        || zt->dlayout == VK_IMAGE_LAYOUT_UNDEFINED) return;
+    if (rendering_open) { vkCmdEndRendering(cmd); rendering_open = 0; }
+    if (zt->dlayout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+        barrier(cmd, zt->depth, VK_IMAGE_ASPECT_DEPTH_BIT, zt->dlayout,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT
+                | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                VK_ACCESS_2_SHADER_READ_BIT);
+        zt->dlayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+    barrier(cmd, t->color, VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT
+            | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    memset(&col, 0, sizeof col);
+    col.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    col.imageView = t->cview;
+    col.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    col.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    col.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    memset(&ri, 0, sizeof ri);
+    ri.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+    ri.renderArea.extent.width = rt_w * rt_scale;
+    ri.renderArea.extent.height = rt_h * rt_scale;
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments = &col;
+    vkCmdBeginRendering(cmd, &ri);
+    vp.x = vp.y = 0.0f;
+    vp.width = (float)(rt_w * rt_scale);
+    vp.height = (float)(rt_h * rt_scale);
+    vp.minDepth = 0.0f;
+    vp.maxDepth = 1.0f;
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+    /* Only the part that is displayed. */
+    u32 w = (present_w ? present_w : rt_w) * rt_scale;
+    u32 h = (present_h ? present_h : rt_h) * rt_scale;
+    sc.offset.x = (s32)(present_x * rt_scale);
+    sc.offset.y = (s32)(present_y * rt_scale);
+    if ((u32)sc.offset.x + w > rt_w * rt_scale) w = rt_w * rt_scale - (u32)sc.offset.x;
+    if ((u32)sc.offset.y + h > rt_h * rt_scale) h = rt_h * rt_scale - (u32)sc.offset.y;
+    sc.extent.width = w;
+    sc.extent.height = h;
+    vkCmdSetScissor(cmd, 0, 1, &sc);
+    memset(&pp, 0, sizeof pp);
+    pp.map[0] = (float)sc.offset.x;
+    pp.map[1] = (float)sc.offset.y;
+    pp.map[2] = (float)w;
+    pp.map[3] = (float)h;
+    pp.bound[0] = ao_env("PS2_AO_RADIUS", 8.0f) * (float)rt_scale;
+    pp.bound[1] = ao_env("PS2_AO_STRENGTH", 65.0f);
+    pp.bound[2] = 0.25f;
+    pp.bound[3] = ao_env("PS2_AO_BIAS", 0.004f);
+    /* The fade depths come from what AC Zero's Mission 03 draws: terrain from
+     * about 2e-5 at the horizon to 4e-4 close by. */
+    pp.opts[1] = ao_env("PS2_AO_FADE_FAR", 2.5e-5f);
+    pp.opts[2] = ao_env("PS2_AO_FADE_NEAR", 1.0e-4f);
+    pp.opts[3] = ao_env("PS2_AO_DARK", ps2_cfg.ao_strength);
+    /* Fog factor at which the occlusion is back to full strength; 0 (the
+     * shader's "no fog data") ignores the game's fog.  grade[] carries the
+     * curve as 16 bytes, read as a uvec4. */
+    if (ao_fog_on) {
+        pp.opts[0] = ao_env("PS2_AO_FOG", 0.7f);
+        memcpy(pp.grade, ao_fog_curve, sizeof ao_fog_curve);
+    }
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ao_pipe[m]);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            present_layout, 0, 1, &zt->dset, 0, NULL);
+    vkCmdPushConstants(cmd, present_layout, VK_SHADER_STAGE_FRAGMENT_BIT,
+                       0, sizeof pp, &pp);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+    vkCmdEndRendering(cmd);
+    static int said;
+    if (!said) {
+        said = 1;
+        ps2_log("ao: first pass, %ux%u at %d,%d, depth layout %d", w, h,
+                sc.offset.x, sc.offset.y, (int)zt->dlayout);
+    }
+}
+
 /* A full-screen rectangle that writes a non-zero depth with the test set to
  * ALWAYS.  AC Zero ends a mission frame with one (depth 1.0), which would
  * hide the scene's depth.  A clear to 0 is not a wipe. */
@@ -3442,6 +3691,27 @@ static void ov_compose(VkCommandBuffer cmd, vk_frame *fr) {
     stat_ov_frames++;
 }
 
+/* Whether this frame gets occlusion.  It starts on a field with plenty of geometry
+ * (menus and movies have little) and then stays on while there is still some:
+ * banking towards sky or sea draws far less, and switching on that one limit made
+ * the shading flicker. */
+#define AO_VERTS_ON   3000u   /* starts */
+#define AO_VERTS_KEEP  300u   /* stays on */
+#define AO_HOLD_FIELDS  30    /* thinner fields in a row before it stops */
+static int ao_wanted(u64 verts) {
+    static int hold;
+    static u32 said;
+    if (verts > AO_VERTS_ON) hold = AO_HOLD_FIELDS;
+    else if (hold > 0 && verts > AO_VERTS_KEEP) {
+        hold = AO_HOLD_FIELDS;
+        if (said < 20u) {
+            said++;
+            ps2_log("ao: kept on through a thin field, %llu vertices", (unsigned long long)verts);
+        }
+    } else if (hold > 0) hold--;
+    return hold > 0;
+}
+
 static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
     VkViewport vp;
     u32 i;
@@ -3494,7 +3764,8 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
 
     if (ov_enabled()) ov_scan();
 
-    if (depth_view()) {
+    u32 ao_at = ~0u, ao_color = 0;
+    if (depth_view() || ao_mode()) {
         /* Depth writes with a real test (GEQUAL or GREATER) are geometry;
          * clears use ALWAYS.  Keep the last answer on frames with none. */
         u64 votes[RT_SLOTS] = { 0 }, best = 0;
@@ -3506,6 +3777,59 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
         }
         for (u32 z = 0; z < RT_SLOTS; z++)
             if (votes[z] > best) { best = votes[z]; depth_view_auto = z; }
+        /* Occlusion goes straight after the last piece of scene geometry, so
+         * that what the game blends on top (clouds, smoke, HUD) stays clean.
+         * Frames with little geometry (menus, movies) are left alone. */
+        if (ao_mode() && ao_wanted(best)) {
+            for (i = 0; i < rep_ndraws; i++) {
+                const vk_draw *v = &rep_draws[i];
+                u32 z = v->zrt < RT_SLOTS ? v->zrt : v->rt;
+                if (z == depth_view_auto && v->rt < RT_SLOTS
+                    && ((v->depth >> 2) & 1u) && (v->depth & 3u) >= 2u) {
+                    ao_at = i + 1;
+                    ao_color = v->rt;
+                }
+            }
+            ao_fog_on = 0;
+            if (ao_at != ~0u) ao_fog_sample(ao_at, ao_color, depth_view_auto);
+        }
+        if (depth_view_log && best > 3000) {
+            /* Runs of depth-writing draws that share target and test. */
+            u32 key = ~0u, n = 0, first = 0, lines = 0;
+            u64 verts = 0;
+            float x0 = 0, x1 = 0, y0 = 0, y1 = 0, z0 = 0, z1 = 0;
+            depth_view_log = 0;
+            ps2_log("depth-log: field %llu, chosen buffer %u, %u draws",
+                    (unsigned long long)stat_frames, depth_view_auto, rep_ndraws);
+            for (i = 0; i <= rep_ndraws; i++) {
+                const vk_draw *v = i < rep_ndraws ? &rep_draws[i] : NULL;
+                if (v && !((v->depth >> 2) & 1u) && !((v->depth >> 10) & 1u)) continue;
+                u32 k = v ? ((u32)v->rt << 16) | ((u32)v->zrt << 8)
+                            | (v->depth & 0x407u) : ~0u;
+                if (k != key) {
+                    if (n && lines++ < 80)
+                        ps2_log("depth-log: draws %u+ x%u rt%u z%u ztst%u%s verts %llu "
+                                "box %.0f,%.0f..%.0f,%.0f depth %.9g..%.9g",
+                                first, n, key >> 16, (key >> 8) & 255u, key & 3u,
+                                (key & 0x400u) ? " forced" : "",
+                                (unsigned long long)verts, x0, y0, x1, y1, z0, z1);
+                    key = k; n = 0; verts = 0; first = i;
+                    x0 = y0 = z0 = 1e30f; x1 = y1 = z1 = -1e30f;
+                }
+                if (!v) break;
+                n++; verts += v->count;
+                if (v->native != PS2_VK_NATIVE_MESH)
+                    for (u32 j = 0; j < v->count; j++) {
+                        const ps2_vk_vertex *q = &rep_verts[v->first + j];
+                        if (q->x < x0) x0 = q->x;
+                        if (q->x > x1) x1 = q->x;
+                        if (q->y < y0) y0 = q->y;
+                        if (q->y > y1) y1 = q->y;
+                        if (q->z < z0) z0 = q->z;
+                        if (q->z > z1) z1 = q->z;
+                    }
+            }
+        }
     }
 
     select_target(cmd, &rts[0], &rts[0]);
@@ -3548,6 +3872,25 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
                      && vk_env_flag("PS2_RN_OV_LIST", &ov_list_log))
                 ps2_log("ov-list: frame %llu draw %u reads slot 0 into rt%u (present_rt %u) -- not a composite",
                         (unsigned long long)stat_frames, i, d->rt, present_rt);
+        }
+
+        if (i == ao_at && rts[ao_color].created && rts[depth_view_auto].created) {
+            if (clip_open) {
+                colclip_resolve(cmd, &rts[cur_rt], &rts[cur_zrt]);
+                clip_open = 0;
+            }
+            ao_pass(cmd, &rts[ao_color], &rts[depth_view_auto]);
+            cur_rt = -1;
+            cur_zrt = -1;
+            bound_pipe = VK_NULL_HANDLE;
+            bound_sets[0] = bound_sets[1] = VK_NULL_HANDLE;
+            mset_ok = 0;
+            ib_ok = 0;
+            have_sc = 0;
+            have_pc = 0;
+            bound_fix = ~0u;
+            cur_fb_w = 0;
+            vb = 0;
         }
 
         if (d->native && d->native != PS2_VK_NATIVE_2D && d->native != PS2_VK_NATIVE_MESH) {
@@ -4061,6 +4404,55 @@ static void gpu_speed_collect(vk_frame *fr) {
 
 static int field_skip_present;
 
+static int write_ppm(const char *path, const u8 *px, u32 ox, u32 oy,
+                     u32 w, u32 h);
+
+/* Test aid: with PS2_DUMP_SWAP and PS2_SHOT_EVERY=N, every N presented frames
+ * write the screen in colour, then (20 frames later) as the depth view, to
+ * shot_NNNNNN_colour.ppm / _depth.ppm.  The wait makes the copy complete. */
+static void periodic_shot(void) {
+    static int every = -1, last = -1;
+    if (every < 0) {
+        const char *e = getenv("PS2_SHOT_EVERY");
+        every = e && getenv("PS2_DUMP_SWAP") ? atoi(e) : 0;
+    }
+    if (every < 40 || !swap_ptr || !swap_w || (int)stat_frames == last) return;
+    int phase = (int)(stat_frames % (u64)every);
+    static int ao_shots = -1;
+    if (ao_shots < 0) ao_shots = getenv("PS2_SHOT_AO") != NULL;
+    if (ao_shots) {
+        /* AO off, then on, then the occlusion alone, 6 frames apart. */
+        static const char *const name[3] = { "colour", "ao", "aoonly" };
+        if (phase != 0 && phase != 6 && phase != 12) return;
+        last = (int)stat_frames;
+        char file[64];
+        snprintf(file, sizeof file, "shot_%06llu_%s.ppm",
+                 (unsigned long long)(stat_frames - (u64)phase), name[phase / 6]);
+        vkDeviceWaitIdle(dev);
+        u32 old = read_w;
+        read_w = swap_w;
+        (void)write_ppm(file, (const u8 *)swap_ptr, 0, 0, swap_w, swap_h);
+        read_w = old;
+        ao_mode();
+        ps2_cfg.ao = phase == 0 ? AO_ON : phase == 6 ? AO_ONLY : AO_OFF;
+        return;
+    }
+    if (phase != 0 && phase != 20) return;
+    last = (int)stat_frames;
+    char path[64];
+    snprintf(path, sizeof path, "shot_%06llu_%s.ppm",
+             (unsigned long long)(stat_frames - (u64)phase),
+             phase ? "depth" : "colour");
+    vkDeviceWaitIdle(dev);
+    u32 keep = read_w;
+    read_w = swap_w;
+    (void)write_ppm(path, (const u8 *)swap_ptr, 0, 0, swap_w, swap_h);
+    read_w = keep;
+    depth_view();
+    depth_view_mode = phase ? DEPTH_VIEW_OFF : DEPTH_VIEW_GREY;
+    if (!phase && getenv("PS2_DEPTH_LOG")) depth_view_log = 1;
+}
+
 static void draw_and_present(void) {
     vk_frame *fr = &frames[frame_index];
     u32 image_index = 0;
@@ -4074,6 +4466,7 @@ static void draw_and_present(void) {
     int timing = renderer_speed_enabled(), submitted = 0;
     u64 times[VS_N] = {0}, begin = timing ? vk_mono_ns() : 0, mark = begin;
 
+    periodic_shot();
     r = vkWaitForFences(dev, 1, &fr->fence, VK_TRUE, VK_WAIT_NS);
     if (timing) { u64 now=vk_mono_ns(); times[VS_FENCE]=now-mark; mark=now; }
     if (r != VK_SUCCESS) goto finished;
@@ -4582,6 +4975,12 @@ static void pump_events(void) {
                 depth_view();
                 depth_view_mode = (depth_view_mode + 1) % DEPTH_VIEW_MODES;
                 ps2_log("depth-view: %s", n[depth_view_mode]);
+            }
+            if (e.key.key == SDLK_F1 && !e.key.repeat) {
+                static const char *const n[] = { "off", "on", "occlusion only" };
+                ps2_cfg.ao = (ao_mode() + 1) % AO_MODES;
+                ps2_settings_touch(PS2_CFG_SAVE);
+                ps2_log("ao: %s", n[ps2_cfg.ao]);
             }
             if (e.key.key == SDLK_F2 && !e.key.repeat && ps2_cfg.debug_views) {
                 do depth_view_pick++;

@@ -85,6 +85,8 @@ int main(void) {
 
     ps2_settings_defaults(&ps2_cfg);
     CHECK(ps2_cfg.preset == PS2_PRESET_LOW, "defaults are not Low");
+    CHECK(ps2_cfg.ao == 1 && ps2_cfg.ao_strength > 0.399f && ps2_cfg.ao_strength < 0.401f,
+          "ambient occlusion default is not on at 0.4");
     CHECK(ps2_settings_preset_matches(&ps2_cfg) == PS2_PRESET_LOW, "defaults do not match Low");
     CHECK(ps2_cfg.anisotropy == 0 && ps2_cfg.deinterlace == 1
           && ps2_cfg.fxaa == 0 && ps2_cfg.sharpen == 0.0f && ps2_cfg.scale_filter == PS2_SCALE_BILINEAR

@@ -185,7 +185,7 @@ set(SHADER_OUT "${CMAKE_BINARY_DIR}/shaders")
 file(MAKE_DIRECTORY "${SHADER_OUT}")
 set(SPV_FILES)
 foreach(SH gs.vert gs.frag gs_zcopy.frag colclip.frag present.vert present.frag
-           rn_vis.frag rn_sun.vert rn_sun.frag mesh.vert mesh.frag)
+           rn_vis.frag rn_sun.vert rn_sun.frag mesh.vert mesh.frag ao.frag)
   add_custom_command(
     OUTPUT "${SHADER_OUT}/${SH}.spv"
     COMMAND "${GLSLC}" -O "${CMAKE_SOURCE_DIR}/runtime/shaders/${SH}"
