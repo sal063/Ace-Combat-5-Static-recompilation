@@ -700,6 +700,12 @@ void tab_post() {
     if (ImGui::SliderFloat("Sharpening", &ps2_cfg.sharpen, 0.0f, 1.0f, "%.2f")) gfx_changed(0);
     help("Contrast-limited sharpening of the final picture. Counteracts the softness of "
          "scaling 640x448 up to a large window.");
+    static const char *const DEBAND[3] = { "Off", "Normal", "Strong" };
+    if (ImGui::Combo("Debanding", &ps2_cfg.deband, DEBAND, 3)) changed(0);
+    help("Smooths the faint stripes in skies and haze, which come from the picture's 8-bit "
+         "colour. A pixel moves only a few colour levels, and only where its surroundings are "
+         "nearly the same colour, so the HUD and texture detail stay as they are. Strong "
+         "reaches further and may flatten very faint detail.");
     ao_controls();
 
     ImGui::SeparatorText("Colour");

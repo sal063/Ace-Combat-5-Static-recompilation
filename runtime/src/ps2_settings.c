@@ -173,6 +173,7 @@ void ps2_settings_defaults(ps2_settings *s) {
     s->contrast = 1.0f;
     s->gamma = 1.0f;
     s->saturation = 1.0f;
+    s->deband = 0;
     s->ao = 1;
     s->ao_strength = 0.4f;
     s->texture_replacements = 1;
@@ -210,6 +211,7 @@ static void sanitize(ps2_settings *s) {
     s->deinterlace = s->deinterlace != 0;
     s->fxaa = s->fxaa != 0;
     s->sharpen = clampf(s->sharpen, 0.0f, 1.0f);
+    s->deband = clampi(s->deband, 0, 2);
     s->scale_filter = clampi(s->scale_filter, 0, 2);
     s->brightness = clampf(s->brightness, -0.5f, 0.5f);
     s->contrast = clampf(s->contrast, 0.5f, 1.5f);
@@ -268,6 +270,7 @@ static const cfg_field fields[] = {
     FI("graphics", "scale_filter", scale_filter, "0 nearest, 1 bilinear, 2 sharp bilinear"),
     FI("postfx", "fxaa", fxaa, "1 on"),
     FF("postfx", "sharpen", sharpen, "0..1"),
+    FI("postfx", "deband", deband, "smooth colour steps in skies: 0 off, 1 normal, 2 strong"),
     FF("postfx", "brightness", brightness, "-0.5..0.5"),
     FF("postfx", "contrast", contrast, "0.5..1.5"),
     FF("postfx", "gamma", gamma, "0.5..2.0"),

@@ -41,6 +41,7 @@ typedef struct ps2_settings {
     int   deinterlace;
     int   fxaa;
     float sharpen;
+    int   deband;        /* final picture: 0 off, 1 normal, 2 strong */
     int   ao;            /* 0 off, 1 on, 2 shading only (AC Zero experiment) */
     float ao_strength;   /* the most a pixel is darkened, 0..1 */
     int   texture_replacements;   /* use files in texture_replacements */

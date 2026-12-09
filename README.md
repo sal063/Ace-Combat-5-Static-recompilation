@@ -202,6 +202,8 @@ These are in the settings menu (F4).
 
 **Ambient occlusion** (experimental) darkens creases in the 3D scene, such as terrain folds. The HUD, clouds, and sky are not shaded.
 
+**Debanding** smooths the faint stripes in skies and haze.
+
 ## Optional: recompile the VU1 microprograms as well
 
 The PS2's VU1 runs small vector programs that the game uploads to it while it's running. They aren't in the executable as code, so `ps2recomp` never sees them. The ones the native renderer has replaced never run at all, and by default the runtime interprets the rest. You can record the ones the game really uses and compile those to C too, which is faster for whatever the native renderer doesn't cover yet.

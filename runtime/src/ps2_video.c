@@ -415,7 +415,7 @@ typedef struct {
 
 typedef struct {
     float map[4]; float bound[4]; float opts[4]; float grade[4];
-    float deband[4];        /* ao.frag's "test" in x; the final pass's own use comes later */
+    float deband[4];        /* threshold, radius, difference view, unused */
 } present_push;
 
 /* Debug view of scene depth (F3 cycles, F2 picks the buffer; PS2_DEPTH_VIEW=1|2
@@ -4275,8 +4275,21 @@ static void present_frame(VkCommandBuffer cmd, u32 image_index) {
         pp.grade[2] = ps2_cfg.gamma;
         pp.grade[3] = (ps2_cfg.fxaa || ps2_cfg.sharpen > 0.001f
                        || ps2_cfg.brightness != 0.0f || ps2_cfg.contrast != 1.0f
-                       || ps2_cfg.gamma != 1.0f || ps2_cfg.saturation != 1.0f)
+                       || ps2_cfg.gamma != 1.0f || ps2_cfg.saturation != 1.0f
+                       || ps2_cfg.deband > 0)
                     ? 1.0f : 0.0f;
+        if (ps2_cfg.deband > 0) {
+            /* Normal and strong: the largest change in 8-bit levels, and the
+             * furthest ring in lines of a 448-line picture.  AC Zero's sky
+             * steps by one level every few lines. */
+            static const float levels[2] = { 3.5f, 5.0f };
+            static const float lines[2] = { 8.0f, 12.0f };
+            static int view = -1;
+            if (view < 0) view = getenv("PS2_DEBAND_VIEW") != NULL;
+            pp.deband[0] = levels[ps2_cfg.deband > 1] / 255.0f;
+            pp.deband[1] = lines[ps2_cfg.deband > 1] / 448.0f;
+            pp.deband[2] = view ? 1.0f : 0.0f;
+        }
         if (zshow) pp.grade[3] = 1.0f + (float)depth_view();  /* 2 grey, 3 bands */
     }
 
@@ -4428,6 +4441,29 @@ static void periodic_shot(void) {
         static const char *const name[3] = { "colour", "ao", "aoonly" };
         if (phase != 0 && phase != 6 && phase != 12) return;
         last = (int)stat_frames;
+    /* Test aid: PS2_SHOT_DEBAND_AB=1 saves, in place of the depth view, the
+     * screen 20 presents later with debanding off.  Pause the game for two
+     * pictures that differ only in the debanding. */
+    static int deband_ab = -1, deband_was = -1;   /* -1: nothing to restore */
+    if (deband_ab < 0) deband_ab = getenv("PS2_SHOT_DEBAND_AB") != NULL;
+    if (deband_ab) {
+        char file[64];
+        snprintf(file, sizeof file, "shot_%06llu_%s.ppm",
+                 (unsigned long long)(stat_frames - (u64)phase),
+                 phase ? "nodeband" : "colour");
+        vkDeviceWaitIdle(dev);
+        u32 was_w = read_w;
+        read_w = swap_w;
+        (void)write_ppm(file, (const u8 *)swap_ptr, 0, 0, swap_w, swap_h);
+        read_w = was_w;
+        if (phase) {
+            if (deband_was >= 0) ps2_cfg.deband = deband_was;
+        } else {
+            deband_was = ps2_cfg.deband;
+            ps2_cfg.deband = 0;
+        }
+        return;
+    }
         char file[64];
         snprintf(file, sizeof file, "shot_%06llu_%s.ppm",
                  (unsigned long long)(stat_frames - (u64)phase), name[phase / 6]);
