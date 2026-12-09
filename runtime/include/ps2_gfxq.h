@@ -17,6 +17,8 @@ void ps2_gfxq_shutdown(void);
 void ps2_gfxq_report(void);
 
 void ps2_gfxq_drain(void);
+/* The game is asking whether the graphics path is idle. */
+void ps2_gfxq_path_query(void);
 
 int  ps2_gfxq_blocks_capture(void);
 

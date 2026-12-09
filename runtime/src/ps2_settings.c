@@ -6,6 +6,7 @@
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -174,8 +175,13 @@ void ps2_settings_defaults(ps2_settings *s) {
     s->gamma = 1.0f;
     s->saturation = 1.0f;
     s->deband = 0;
-    s->ao = 1;
-    s->ao_strength = 0.4f;
+    s->graphics_wait = 0;
+    s->frames_ahead = 2;
+    s->graphics_thread = 1;
+    s->keep_skipped = 0;
+    s->ordered_display = 0;
+    s->small_date_copies = 0;
+    s->skip_tex_decode = 0;
     s->ao = 1;
     s->ao_strength = 0.4f;
     s->texture_replacements = 1;
@@ -218,11 +224,18 @@ static void sanitize(ps2_settings *s) {
     s->fxaa = s->fxaa != 0;
     s->sharpen = clampf(s->sharpen, 0.0f, 1.0f);
     s->deband = clampi(s->deband, 0, 2);
+    s->graphics_wait = s->graphics_wait != 0;
+    s->frames_ahead = clampi(s->frames_ahead, 1, 2);
+    s->graphics_thread = s->graphics_thread != 0;
+    s->keep_skipped = s->keep_skipped != 0;
+    s->ordered_display = s->ordered_display != 0;
     s->scale_filter = clampi(s->scale_filter, 0, 2);
     s->brightness = clampf(s->brightness, -0.5f, 0.5f);
     s->contrast = clampf(s->contrast, 0.5f, 1.5f);
     s->gamma = clampf(s->gamma, 0.5f, 2.0f);
     s->saturation = clampf(s->saturation, 0.0f, 2.0f);
+    s->small_date_copies = s->small_date_copies != 0;
+    s->skip_tex_decode = s->skip_tex_decode != 0;
     s->ao = clampi(s->ao, 0, 2);
     s->ao_strength = clampf(s->ao_strength, 0.0f, 1.0f);
     s->texture_replacements = clampi(s->texture_replacements, 0, 1);
@@ -278,6 +291,13 @@ static const cfg_field fields[] = {
     FI("graphics", "anisotropy", anisotropy, "0 off, 2, 4, 8 or 16"),
     FI("graphics", "deinterlace", deinterlace, "1 weave the two fields into whole frames"),
     FI("graphics", "scale_filter", scale_filter, "0 nearest, 1 bilinear, 2 sharp bilinear"),
+    FI("timing", "graphics_wait", graphics_wait, "experimental: 1 the end-of-frame graphics wait really waits"),
+    FI("timing", "frames_ahead", frames_ahead, "fields the graphics thread may run behind: 1 or 2 (usual)"),
+    FI("timing", "graphics_thread", graphics_thread, "1 separate graphics thread (usual); needs a restart"),
+    FI("timing", "keep_skipped_drawing", keep_skipped, "experimental: 1 keeps skipped drawing; much slower under heavy load"),
+    FI("timing", "ordered_display", ordered_display, "experimental: 1 shown buffer chosen in queue order"),
+    FI("trial", "smaller_transparency_copies", small_date_copies, "1 copy only what each see-through draw needs"),
+    FI("trial", "skip_repeated_texture_conversion", skip_tex_decode, "1 do not convert unchanged textures again"),
     FI("postfx", "fxaa", fxaa, "1 on"),
     FF("postfx", "sharpen", sharpen, "0..1"),
     FI("postfx", "deband", deband, "smooth colour steps in skies: 0 off, 1 normal, 2 strong"),
@@ -323,6 +343,123 @@ static const cfg_field fields[] = {
     FI("analog", "invert_left", invert[0], "0 none, 1 left/right, 2 up/down, 3 both"),
     FI("analog", "invert_right", invert[1], "0 none, 1 left/right, 2 up/down, 3 both"),
 };
+
+/* -1: not set by the environment */
+static int timing_env(int which) {
+    static int cached[PS2_T_COUNT], done;
+    if (!done) {
+        const char *w = getenv("PS2_SYNC_WAIT"), *a = getenv("PS2_ASYNC_FIELDS");
+        const char *t = getenv("PS2_ASYNC_GFX"), *k = getenv("PS2_DROP_LISTS");
+        const char *o = getenv("PS2_DISPFB_ORDERED");
+        cached[PS2_T_WAIT] = w && *w ? *w == '1' : -1;
+        cached[PS2_T_AHEAD] = a && atoi(a) >= 1 && atoi(a) <= 8 ? atoi(a) : -1;
+        cached[PS2_T_THREAD] = t && *t ? *t != '0' : -1;
+        cached[PS2_T_KEEP] = k && *k ? *k == '0' : -1;
+        cached[PS2_T_ORDERED] = o && *o ? *o == '1' : -1;
+        __atomic_store_n(&done, 1, __ATOMIC_RELEASE);
+    }
+    return cached[which];
+}
+
+int ps2_timing_forced(int which) { return timing_env(which) >= 0; }
+
+int ps2_timing(int which) {
+    int e = timing_env(which);
+    if (e >= 0) return e;
+    switch (which) {
+    case PS2_T_WAIT:    return ps2_cfg.graphics_wait;
+    case PS2_T_AHEAD:   return ps2_cfg.frames_ahead;
+    case PS2_T_THREAD:  return ps2_cfg.graphics_thread;
+    case PS2_T_KEEP:    return ps2_cfg.keep_skipped;
+    default:            return ps2_cfg.ordered_display;
+    }
+}
+
+void ps2_timing_poll(unsigned long long field) {
+    static int last[PS2_T_COUNT], first = 1;
+    static long every = -1;
+    int now[PS2_T_COUNT], i, differs = first;
+    if (every < 0) {   /* PS2_TIMING_CYCLE=<fields>: switch options, for tests */
+        const char *e = getenv("PS2_TIMING_CYCLE");
+        every = e ? strtol(e, NULL, 0) : 0;
+    }
+    if (every > 0 && field % (unsigned long long)every == 0) {
+        unsigned step = (unsigned)(field / (unsigned long long)every);
+        ps2_cfg.graphics_wait = step & 1u;
+        ps2_cfg.frames_ahead = (step & 2u) ? 1 : 2;
+        ps2_cfg.keep_skipped = (step >> 2) & 1u;
+        ps2_cfg.ordered_display = (step >> 3) & 1u;
+    }
+    for (i = 0; i < PS2_T_COUNT; i++) {
+        now[i] = ps2_timing(i);
+        if (now[i] != last[i]) differs = 1;
+        last[i] = now[i];
+    }
+    if (!differs) return;
+    first = 0;
+    {   char clock[16];
+        time_t t = time(NULL);
+        strftime(clock, sizeof clock, "%H:%M:%S", localtime(&t));
+        ps2_log("timing: at %s, field %llu: graphics wait %s, frames ahead %d, graphics "
+                "thread setting %s, skipped drawing %s, display order %s", clock, field,
+                now[PS2_T_WAIT] ? "on" : "off", now[PS2_T_AHEAD],
+                now[PS2_T_THREAD] ? "on" : "off", now[PS2_T_KEEP] ? "kept" : "discarded",
+                now[PS2_T_ORDERED] ? "in queue order" : "newest");
+    }
+}
+
+/* -1: not set by the environment */
+static int trial_env(int which) {
+    static int cached[PS2_X_COUNT], done;
+    if (!__atomic_load_n(&done, __ATOMIC_ACQUIRE)) {
+        const char *d = getenv("PS2_DATE_RECT"), *t = getenv("PS2_TEX_SKIP");
+        cached[PS2_X_DATE] = d && *d ? atoi(d) != 0 : -1;
+        cached[PS2_X_TEXSKIP] = t && *t ? *t != '0' : -1;
+        __atomic_store_n(&done, 1, __ATOMIC_RELEASE);
+    }
+    return cached[which];
+}
+
+int ps2_trial_forced(int which) { return trial_env(which) >= 0; }
+
+int ps2_trial(int which) {
+    int e = trial_env(which);
+    if (e >= 0) return e;
+    switch (which) {
+    case PS2_X_DATE:    return ps2_cfg.small_date_copies;
+    case PS2_X_TEXSKIP: return ps2_cfg.skip_tex_decode;
+    default:            return 0;
+    }
+}
+
+void ps2_trial_poll(unsigned long long field) {
+    static int last[PS2_X_COUNT], first = 1;
+    static long every = -1;
+    int now[PS2_X_COUNT], i, differs = first;
+    if (every < 0) {   /* PS2_TRIAL_CYCLE=<fields>: switch options, for tests */
+        const char *e = getenv("PS2_TRIAL_CYCLE");
+        every = e ? strtol(e, NULL, 0) : 0;
+    }
+    if (every > 0) {
+        unsigned step = (unsigned)(field / (unsigned long long)every);
+        ps2_cfg.small_date_copies = step & 1u;
+        ps2_cfg.skip_tex_decode = (step >> 1) & 1u;
+    }
+    for (i = 0; i < PS2_X_COUNT; i++) {
+        now[i] = ps2_trial(i);
+        if (now[i] != last[i]) differs = 1;
+        last[i] = now[i];
+    }
+    if (!differs) return;
+    first = 0;
+    {   char clock[16];
+        time_t t = time(NULL);
+        strftime(clock, sizeof clock, "%H:%M:%S", localtime(&t));
+        ps2_log("trial: at %s, field %llu: smaller transparency copies %s, skip repeated "
+                "texture conversion %s", clock, field,
+                now[PS2_X_DATE] ? "on" : "off", now[PS2_X_TEXSKIP] ? "on" : "off");
+    }
+}
 
 void ps2_settings_disable_file(void) {
     const char *e = getenv("PS2_SETTINGS_FILE");

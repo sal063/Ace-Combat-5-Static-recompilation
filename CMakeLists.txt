@@ -47,6 +47,7 @@ set(RUNTIME_SOURCES
     runtime/src/ps2_hw.c
     runtime/src/ps2_gfxq.c
     runtime/src/ps2_gs.c
+    runtime/src/ps2_gs_texskip.c
     runtime/src/ps2_vu.c
     runtime/src/ps2_ipu.c
     runtime/src/ps2_kernel.c
@@ -147,7 +148,8 @@ endif()
 set_source_files_properties(${GENERATED_SOURCES} PROPERTIES
                             COMPILE_OPTIONS "${GEN_COMPILE_OPTIONS}")
 
-set(HOT_SOURCES runtime/src/ps2_vu.c runtime/src/ps2_gs.c runtime/src/ps2_hw.c)
+set(HOT_SOURCES runtime/src/ps2_vu.c runtime/src/ps2_gs.c
+                runtime/src/ps2_gs_texskip.c runtime/src/ps2_hw.c)
 set_source_files_properties(${HOT_SOURCES} PROPERTIES COMPILE_OPTIONS "-O3")
 
 if(PS2_DIAG)

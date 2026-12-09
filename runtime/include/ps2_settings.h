@@ -42,6 +42,15 @@ typedef struct ps2_settings {
     int   fxaa;
     float sharpen;
     int   deband;        /* final picture: 0 off, 1 normal, 2 strong */
+    /* [timing]: experiments; the defaults are the long-standing behaviour */
+    int   graphics_wait;     /* sceGsSyncPath waits for the graphics thread */
+    int   frames_ahead;      /* fields the graphics thread may run behind: 1 or 2 */
+    int   graphics_thread;   /* separate graphics thread; read at start only */
+    int   keep_skipped;      /* keep the draws of fields the renderer misses */
+    int   ordered_display;   /* shown buffer chosen in graphics-queue order */
+    /* [trial]: newer options, all off by default (docs/EFFICIENCY_INTEGRATION.md) */
+    int   small_date_copies; /* destination-alpha copies cover only the draw */
+    int   skip_tex_decode;   /* skip a texture conversion whose input is unchanged */
     int   ao;            /* 0 off, 1 on, 2 shading only (AC Zero experiment) */
     float ao_strength;   /* the most a pixel is darkened, 0..1 */
     int   texture_replacements;   /* use files in texture_replacements */
@@ -80,6 +89,23 @@ typedef struct ps2_settings {
 } ps2_settings;
 
 extern ps2_settings ps2_cfg;
+
+/* The timing options in force.  An environment variable, as set by a launch
+ * file or a test, wins over the setting; *_forced says so. */
+enum { PS2_T_WAIT, PS2_T_AHEAD, PS2_T_THREAD, PS2_T_KEEP, PS2_T_ORDERED, PS2_T_COUNT };
+int  ps2_timing(int which);
+int  ps2_timing_forced(int which);
+/* Once a field, from the graphics thread: log any change. */
+void ps2_timing_poll(unsigned long long field);
+
+/* The trial options in force, under the same rule: PS2_DATE_RECT, PS2_TEX_SKIP
+ * win over the setting.  All can change while
+ * playing. */
+enum { PS2_X_DATE, PS2_X_TEXSKIP, PS2_X_COUNT };
+int  ps2_trial(int which);
+int  ps2_trial_forced(int which);
+/* Once a field, beside ps2_timing_poll: log any change. */
+void ps2_trial_poll(unsigned long long field);
 
 enum { PS2_CFG_SWAPCHAIN = 1, PS2_CFG_WINDOW = 2, PS2_CFG_SAMPLER = 4,
        PS2_CFG_FPS = 8, PS2_CFG_SAVE = 16 };

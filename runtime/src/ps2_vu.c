@@ -1993,6 +1993,7 @@ static void vif_word(ps2_vif *v, u32 w) {
     }
 }
 
+
 static void vif_quadword(ps2_vif *v, const u32 *words) {
     u32 lane = 0;
     v->word_lane = 0;

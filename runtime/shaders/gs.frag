@@ -129,8 +129,8 @@ void main() {
     bool date  = ((f >> 22) & 1u) != 0u;
     bool datm  = ((f >> 23) & 1u) != 0u;
     if (date) {
-        float ad = texelFetch(dsttex, ivec2(gl_FragCoord.xy), 0).a;
-        if ((ad >= 1.0) != datm) discard;
+        vec4 dst = texelFetch(dsttex, ivec2(gl_FragCoord.xy), 0);
+        if ((dst.a >= 1.0) != datm) discard;
     }
 
     if (pc.flags.y != 0u) {

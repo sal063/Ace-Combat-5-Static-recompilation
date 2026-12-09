@@ -1,5 +1,6 @@
 #include "ps2_gfxq.h"
 #include "rn.h"
+#include "ps2_settings.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -258,11 +259,11 @@ static const char *q_forbidden;
 void ps2_gfxq_forbid(const char *why) { if (!q_forbidden) q_forbidden = why; }
 
 void ps2_gfxq_init(void) {
-    const char *e = getenv("PS2_ASYNC_GFX");
     size_t mb;
-    if (e && *e == '0') {
-        ps2_log("gfxq: PS2_ASYNC_GFX=0 -- the graphics machine runs on the EE "
-                "thread, as it did before.");
+    if (!ps2_timing(PS2_T_THREAD)) {
+        ps2_log("gfxq: %s -- the graphics machine runs on the EE thread, as it did before.",
+                ps2_timing_forced(PS2_T_THREAD) ? "PS2_ASYNC_GFX=0"
+                                                : "graphics thread turned off in settings");
         return;
     }
 
@@ -275,8 +276,7 @@ void ps2_gfxq_init(void) {
     mb = 64;
     { const char *m = getenv("PS2_ASYNC_MB");
       if (m && *m) { double v = atof(m); if (v >= 1.0 && v <= 1024.0) mb = (size_t)v; } }
-    { const char *d = getenv("PS2_ASYNC_FIELDS");
-      if (d && *d) { int v = atoi(d); if (v >= 1 && v <= 8) q_field_depth = v; } }
+    q_field_depth = ps2_timing(PS2_T_AHEAD);
     q_cap = 1;
     while (q_cap < mb * 1024u * 1024u) q_cap <<= 1;
     q_buf = (u8 *)malloc(q_cap);
@@ -313,6 +313,26 @@ void ps2_gfxq_drain(void) {
     st_drain_ns += gq_now_ns() - t0;
 }
 
+static u64 st_query, st_query_waits, st_query_ns, st_query_max, st_query_long;
+
+/* On the PS2 sceGsSyncPath returns only when VIF1, VU1, and the GIF have taken
+ * everything started before it.  With this thread on, those status registers
+ * read idle while work is still queued.  The "graphics wait" option waits here. */
+void ps2_gfxq_path_query(void) {
+    u64 t0, ns, before;
+    st_query++;
+    if (!ps2_gfxq_on || q_is_worker || !ps2_timing(PS2_T_WAIT)) return;
+    before = st_drain_waits;
+    t0 = gq_now_ns();
+    ps2_gfxq_drain();
+    if (st_drain_waits == before) return;
+    ns = gq_now_ns() - t0;
+    st_query_waits++;
+    st_query_ns += ns;
+    if (ns > st_query_max) st_query_max = ns;
+    if (ns > 16700000ull) st_query_long++;
+}
+
 void ps2_gfxq_shutdown(void) {
     if (!ps2_gfxq_on) return;
     ps2_gfxq_drain();
@@ -327,6 +347,11 @@ void ps2_gfxq_shutdown(void) {
 int ps2_gfxq_blocks_capture(void) { return ps2_gfxq_on; }
 
 void ps2_gfxq_report(void) {
+    ps2_log("gfxq: the game read VIF1 status %llu times; graphics wait at exit %s: %llu "
+            "reads waited, %.1f ms total, longest %.1f ms, %llu over one field",
+            (unsigned long long)st_query, ps2_timing(PS2_T_WAIT) ? "on" : "off",
+            (unsigned long long)st_query_waits, (double)st_query_ns / 1e6,
+            (double)st_query_max / 1e6, (unsigned long long)st_query_long);
     if (!st_records) return;
     ps2_log("gfxq: %llu records, %llu MB queued, peak fill %zu KB of %zu MB",
             (unsigned long long)st_records,
@@ -415,6 +440,7 @@ int ps2_gfxq_field(void) {
         }
         return result;
     }
+    q_field_depth = ps2_timing(PS2_T_AHEAD);   /* may change while playing */
     pthread_mutex_lock(&q_lock);
     if (q_fields_pending >= q_field_depth) {
         u64 t0 = gq_now_ns();

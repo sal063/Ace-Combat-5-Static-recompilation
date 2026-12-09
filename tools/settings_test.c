@@ -85,6 +85,11 @@ int main(void) {
 
     ps2_settings_defaults(&ps2_cfg);
     CHECK(ps2_cfg.preset == PS2_PRESET_LOW, "defaults are not Low");
+    CHECK(ps2_cfg.graphics_wait == 0 && ps2_cfg.frames_ahead == 2 && ps2_cfg.graphics_thread == 1
+          && ps2_cfg.keep_skipped == 0 && ps2_cfg.ordered_display == 0,
+          "timing defaults are not the usual behaviour");
+    CHECK(ps2_cfg.small_date_copies == 0 && ps2_cfg.skip_tex_decode == 0,
+          "trial options are not off by default");
     CHECK(ps2_cfg.ao == 1 && ps2_cfg.ao_strength > 0.399f && ps2_cfg.ao_strength < 0.401f,
           "ambient occlusion default is not on at 0.4");
     CHECK(ps2_settings_preset_matches(&ps2_cfg) == PS2_PRESET_LOW, "defaults do not match Low");
@@ -129,7 +134,7 @@ int main(void) {
     {
         ps2_settings a;
         ps2_settings_defaults(&a);
-        a.anisotropy = 8; a.fxaa = 1; a.sharpen = 0.3f; a.deband = 2; a.scale_filter = PS2_SCALE_SHARP;
+        a.anisotropy = 8; a.fxaa = 1; a.sharpen = 0.3f; a.deband = 2; a.graphics_wait = 1; a.frames_ahead = 1; a.graphics_thread = 0; a.keep_skipped = 1; a.ordered_display = 1; a.small_date_copies = 1; a.skip_tex_decode = 1; a.scale_filter = PS2_SCALE_SHARP;
         a.brightness = -0.12f; a.gamma = 1.3f; a.window_mode = PS2_WIN_EXCLUSIVE;
         a.fullscreen_type = PS2_WIN_EXCLUSIVE; a.fs_w = 1920; a.fs_h = 1080; a.fs_hz = 143.98f;
         a.aspect = PS2_ASPECT_CUSTOM; a.aspect_custom = 2.1f; a.widescreen = 1; a.integer_scale = 1;
@@ -145,7 +150,7 @@ int main(void) {
         memset(&ps2_cfg, 0, sizeof ps2_cfg);
         ps2_settings_load();
         ps2_settings *b = &ps2_cfg;
-        CHECK(b->preset == a.preset && b->anisotropy == 8 && b->fxaa == 1 && b->deband == 2 && feq(b->sharpen, 0.3f)
+        CHECK(b->preset == a.preset && b->anisotropy == 8 && b->fxaa == 1 && b->deband == 2 && b->graphics_wait == 1 && b->frames_ahead == 1 && b->graphics_thread == 0 && b->keep_skipped == 1 && b->ordered_display == 1 && b->small_date_copies == 1 && b->skip_tex_decode == 1 && feq(b->sharpen, 0.3f)
               && b->scale_filter == PS2_SCALE_SHARP && feq(b->brightness, -0.12f) && feq(b->gamma, 1.3f),
               "graphics fields did not round-trip");
         CHECK(b->window_mode == PS2_WIN_EXCLUSIVE && b->fullscreen_type == PS2_WIN_EXCLUSIVE && b->fs_w == 1920

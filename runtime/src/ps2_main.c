@@ -622,6 +622,7 @@ int main(int argc, char **argv) {
         if (cap_at >= 0) ps2_cap_arm_at((u32)cap_at);
         ps2_gfxq_forbid("a capture is configured");
     }
+    ps2_settings_load();   /* the graphics thread option is read here */
     ps2_gfxq_init();
     ps2_build_dispatch();
     if (getenv("PS2_HOOK_TEST")) {
@@ -647,7 +648,6 @@ int main(int argc, char **argv) {
         bad += nufile_selftest("\\SYSTEM.CNF;1");
         return bad ? 1 : 0;
     }
-    ps2_settings_load();
     ps2_video_hidden(want_hidden);
     if (want_video && ps2_video_init("Ace Combat 5 - The Unsung War", 640, 448) != 0) {
         ps2_log("warning: no video output; running headless");

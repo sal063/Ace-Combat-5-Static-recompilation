@@ -19,6 +19,7 @@
 #include <cstring>
 
 extern "C" void ps2_log(const char *fmt, ...);
+extern "C" int ps2_gfxq_on;
 
 namespace {
 
@@ -897,6 +898,68 @@ void draw_start_note() {
 }
 
 
+/* One timing option.  Greyed out when a launch file or test has fixed it. */
+bool timing_check(const char *label, int which, int *value, const char *text) {
+    bool forced = ps2_timing_forced(which) != 0;
+    bool on = ps2_timing(which) != 0;
+    ImGui::BeginDisabled(forced);
+    bool hit = ImGui::Checkbox(label, &on);
+    ImGui::EndDisabled();
+    help(text);
+    if (forced) ImGui::TextColored(WARN, "  fixed by the launch file for this session");
+    if (hit && !forced) { *value = on ? 1 : 0; changed(0); }
+    return hit;
+}
+
+void tab_timing() {
+    ImGui::SeparatorText("Timing (experimental)");
+    ImGui::TextWrapped("For tracking down jitter and delay. With everything as shipped the game "
+                       "behaves as it always has. Change one thing at a time; each change is "
+                       "written to the log with the time.");
+    timing_check("Wait for graphics at the end of each frame", PS2_T_WAIT, &ps2_cfg.graphics_wait,
+                 "The original game waits here until the last frame's graphics have been "
+                 "processed. Without this the wait passes at once. Hidden tests showed more even "
+                 "pictures with it; not yet proven in play. Applies immediately.");
+    {
+        bool forced = ps2_timing_forced(PS2_T_AHEAD) != 0;
+        int idx = ps2_timing(PS2_T_AHEAD) <= 1 ? 0 : 1;
+        static const char *const AHEAD[2] = { "1 frame", "2 frames (usual)" };
+        ImGui::BeginDisabled(forced || !ps2_gfxq_on);
+        if (ImGui::Combo("Graphics may run behind by", &idx, AHEAD, 2)) {
+            ps2_cfg.frames_ahead = idx + 1;
+            changed(0);
+        }
+        ImGui::EndDisabled();
+        help("How far the graphics thread may fall behind the game before the game waits. "
+             "No effect without a separate graphics thread. Applies immediately.");
+        if (forced) ImGui::TextColored(WARN, "  fixed by the launch file for this session");
+    }
+    timing_check("Separate graphics thread (needs a restart)", PS2_T_THREAD,
+                 &ps2_cfg.graphics_thread,
+                 "Usually on. Off means nothing runs ahead, which gave even pictures in hidden "
+                 "tests, but heavy scenes may run worse. Takes effect the next time you start.");
+    ImGui::TextDisabled("  running now: %s", ps2_gfxq_on ? "on" : "off");
+    if ((ps2_timing(PS2_T_THREAD) != 0) != (ps2_gfxq_on != 0))
+        ImGui::TextColored(WARN, "  restart the game to apply");
+    timing_check("Keep drawing from skipped pictures (risky)", PS2_T_KEEP, &ps2_cfg.keep_skipped,
+                 "Normally drawing for a skipped picture is thrown away. Keeping it was much "
+                 "slower under very heavy load in tests. Applies immediately.");
+    timing_check("Choose the shown picture in step with graphics", PS2_T_ORDERED,
+                 &ps2_cfg.ordered_display,
+                 "A draft correction. In the one mission tested the difference only occurred "
+                 "around the briefing, not in flight. Applies immediately.");
+    ImGui::Spacing();
+    if (ImGui::Button("Back to the usual timing")) {
+        ps2_cfg.graphics_wait = 0;
+        ps2_cfg.frames_ahead = 2;
+        ps2_cfg.graphics_thread = 1;
+        ps2_cfg.keep_skipped = 0;
+        ps2_cfg.ordered_display = 0;
+        changed(0);
+    }
+    help("Debanding is on the Post-processing tab.");
+}
+
 /* One switch of the texture-pack options.  Greyed out when a launch file or
  * test has fixed it. */
 void texpack_check(const char *label, bool forced, bool now, int *value, const char *text) {
@@ -1056,6 +1119,36 @@ void tab_textures() {
                   "use. Costs some processor time while on.");
 }
 
+/* One trial option.  Greyed out when a launch file or test has fixed it. */
+void trial_check(const char *label, int which, int *value, const char *text) {
+    bool forced = ps2_trial_forced(which) != 0;
+    bool on = ps2_trial(which) != 0;
+    ImGui::BeginDisabled(forced);
+    bool hit = ImGui::Checkbox(label, &on);
+    ImGui::EndDisabled();
+    help(text);
+    if (forced) ImGui::TextColored(WARN, "  fixed by the launch file for this session");
+    if (hit && !forced) { *value = on ? 1 : 0; changed(0); }
+}
+
+void tab_trial() {
+    ImGui::SeparatorText("Speed (trial)");
+    ImGui::TextWrapped("Newer changes, all off to begin with. They can be switched while "
+                       "playing; each change is written to the log with the time.");
+    trial_check("Smaller transparency copies", PS2_X_DATE, &ps2_cfg.small_date_copies,
+                "Some see-through effects copy the picture many times a frame. This copies only "
+                "the area each one needs, which saves graphics chip time. It is meant to look "
+                "the same: sampled frames matched exactly on one mission and one graphics chip "
+                "at 3x, though a later effect could in theory read a slightly newer copy than "
+                "before. Smoother play is not proven.");
+    trial_check("Skip repeated texture conversion", PS2_X_TEXSKIP, &ps2_cfg.skip_tex_decode,
+                "Textures are often converted again when nothing in them has changed. This "
+                "notices that and reuses the last result, which saves a little processor time; "
+                "do not expect a higher frame rate. A check mode found no differences on the "
+                "routes tested. Other missions are untested; a mistake would show as an "
+                "out-of-date texture.");
+}
+
 void draw_menu() {
     ImGuiIO &io = ImGui::GetIO();
     float s = g_dpi * ps2_cfg.ui_scale;
@@ -1069,13 +1162,15 @@ void draw_menu() {
         if (ImGui::BeginTabBar("tabs")) {
             static const char *const TABS[] = {
                 "Quick", "Display", "Rendering", "Post-processing",
-                "Keyboard", "Controller", "Analog & dead zones", "Textures",
+                "Keyboard", "Controller", "Analog & dead zones", "Timing", "Trial",
+                "Textures",
             };
             static void (*const PAGES[])() = {
                 tab_quick, tab_display, tab_rendering, tab_post,
-                tab_keyboard, tab_controller, tab_analog, tab_textures,
+                tab_keyboard, tab_controller, tab_analog, tab_timing, tab_trial,
+                tab_textures,
             };
-            for (int i = 0; i < 8; i++) {
+            for (int i = 0; i < 10; i++) {
                 ImGuiTabItemFlags f = g_want_tab == i ? ImGuiTabItemFlags_SetSelected : 0;
                 if (ImGui::BeginTabItem(TABS[i], nullptr, f)) {
                     if (ImGui::BeginChild("page", ImVec2(0.0f, -footer))) PAGES[i]();

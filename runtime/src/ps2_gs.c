@@ -1,5 +1,6 @@
 #include "ps2_texrep.h"
 #include "ps2_texseen.h"
+#include "ps2_gs_texskip.h"
 #include <SDL3/SDL_timer.h>
 #include "ps2_runtime.h"
 extern int ps2_gif_path;
@@ -8,11 +9,13 @@ extern int ps2_gif_path;
 #include "ps2_hle.h"
 #include "ps2_statecap.h"
 #include "ps2_capture.h"
+#include "ps2_texdump.h"
 #include "rn.h"
 #include "rn/rn_int.h"
 #include <stdio.h>
 #include <time.h>
 #include <stdlib.h>
+#include <string.h>
 #include <math.h>
 
 u64  ps2_gs_priv_read(u32 addr);
@@ -429,17 +432,6 @@ static void gs_swz_init(void) {
                 "the pre-swizzle model");
     gs_swz_ready = 1;
 }
-
-typedef struct {
-    u32 pw, ph;
-    u32 bw, bh;
-    u32 bits;
-    const u8 *tab;
-    u32 tabcols;
-    u32 pwsh, phsh, bwsh, bhsh;
-    u32 pwmask, phmask, bwmask, bhmask;
-    const u16 *off;
-} gs_geom;
 
 static u32 gs_log2(u32 v) {
     u32 n = 0;
@@ -1747,6 +1739,7 @@ void ps2_gs_tex_cache_report(void) {
             tot ? 100.0 * (double)texcache_hits / (double)tot : 0.0,
             texcache_misses > texcache_hits
             ? "  <-- decoding more often than reusing" : "");
+    ps2_texskip_report();
     if (fs_memo_hits + fs_memo_misses)
         ps2_log("GS draw state: worked out %llu times, reused unchanged %llu times "
                 "(%.1f%%)", (unsigned long long)fs_memo_misses,
@@ -2427,6 +2420,11 @@ static u32 current_texture_inner(float *out_w, float *out_h) {
         if (texcache_find(t0, clut, lod, &idx, out_w, out_h)) return idx;
     }
     texcache_misses++;
+    ps2_texskip_decode skip = { 0 };
+    /* The diagnostics below read the decoded pixels, so they get every one. */
+    skip.mode = ps2_diag_armed || ps2_verbose || tex_nocache()
+                || PS2_ENV("PS2_WATCH_VRAM") ? PS2_TEXSKIP_OFF
+                                             : ps2_texskip_mode();
     tex_extent(t0, lod, &tbp, &tbw, &tw, &th, out_w, out_h);
     texovl_note(tbp, psm, tbw, tw, th);
     need = tw * th * 4u;
@@ -2463,7 +2461,21 @@ static u32 current_texture_inner(float *out_w, float *out_h) {
         const int redirect = gs_shadow_build(
             tbp, tbw, tbp,
             tbp + gs_page_span(&g, tbw, tw - 1u, th - 1u) * GS_PAGE_BYTES);
-        for (y = 0; y < th; y++) {
+        if (skip.mode) {
+            const ps2_texskip_input in = {
+                .psm = psm, .tbp = tbp, .tbw = tbw, .tw = tw, .th = th, .g = &g,
+                .pal = indexed ? pal : NULL, .texa = gs_reg[GS_TEXA],
+                .vram = gs_vram, .vram_size = GS_VRAM_SIZE,
+                .page_base = redirect ? gs_pagebase : NULL,
+                .pages = GS_VRAM_PAGES };
+            if (ps2_texskip_lookup(&skip, &in, t0, clut, lod)) {
+                texrep_hit r;
+                ps2_texskip_take(&skip, texrep_resolve(t0, lod, 0u, &r)
+                    && ps2_texrep_same_size(r.id, r.full_w, r.full_h));
+            }
+            ps2_texskip_loop_begin(&skip);
+        }
+        for (y = 0; y < (skip.skipped ? 0u : th); y++) {
             u8 *row = tex_scratch + (size_t)y * tw * 4u;
             const u32 page_row = (y >> g.phsh) * ppr;
             const u8 *blk_row = g.tab + (size_t)((y & g.phmask) >> g.bhsh)
@@ -2578,6 +2590,7 @@ static u32 current_texture_inner(float *out_w, float *out_h) {
             }
         }
     }
+    if (skip.mode) ps2_texskip_loop_end(&skip);
     key = ((u64)tbp << 32) | ((u64)psm << 24) | ((u64)tw << 12) | th;
     {
         const char *w = PS2_ENV("PS2_WATCH_VRAM") ? getenv("PS2_WATCH_VRAM") : NULL;
@@ -2747,8 +2760,16 @@ static u32 current_texture_inner(float *out_w, float *out_h) {
     if (rep_same)
         hash ^= ps2_texrep_apply_same(rep.id, rep.full_w, rep.full_h,
                                       tex_scratch, tw, th);
+    ps2_texskip_compare(&skip, tex_scratch, need, key, hash, rep_same);
     {
-        u32 idx = ps2_vk_texture(key, hash, tex_scratch, tw, th);
+        u32 idx;
+        if (skip.skipped) {
+            ps2_texskip_held(&skip, &idx, &hash);
+            ps2_texdump_offer(key, hash, ps2_vk_texture_pixels(idx), tw, th);
+        } else {
+            idx = ps2_vk_texture(key, hash, tex_scratch, tw, th);
+        }
+        ps2_texskip_store(&skip, idx, key, hash, rep_same);
         ps2_vk_texture_replace(idx, has_rep && !rep_same
             ? ps2_texrep_ref(rep.id, rep.full_w, rep.full_h, 0, 0, tw, th,
                              0, rep.clut_hash) : 0u);
@@ -3169,8 +3190,52 @@ static u64 gs_fb_colclamp_wrap, gs_fb_pabe, gs_fb_blended;
 static struct { u32 key; u64 n; } gs_cc_eq[64];
 static u32 gs_cc_eq_n;
 
+u64 ps2_gs_priv_read_ordered(u32 addr);
+
+/* The "display order" option: choose the shown buffer from the registers as of
+ * this point in the graphics queue.  Off by default while it is being tested. */
+static int disp_ordered(void) {
+    return ps2_timing(PS2_T_ORDERED);
+}
+
+static u64 disp_priv(u32 addr) {
+    return disp_ordered() ? ps2_gs_priv_read_ordered(addr) : ps2_gs_priv_read(addr);
+}
+
+static u64 stat_disp_fields, stat_disp_stale, stat_disp_switch;
+static u32 disp_bin[80][2];   /* per 500 fields: mismatches, changes */
+
+/* Once per shown field: does the newest value differ from the queue's? */
+static void disp_check(void) {
+    static u64 last;
+    u32 reg = (ps2_gs_priv_read_ordered(0x12000000u) & 2ull) ? 0x12000090u : 0x12000070u;
+    u64 inorder = ps2_gs_priv_read_ordered(reg), newest = ps2_gs_priv_read(reg);
+    stat_disp_fields++;
+    {   u64 bin = (stat_disp_fields - 1) / 500u;
+        if (bin >= 80u) bin = 79u;
+        if ((inorder & 0x1FFull) != (newest & 0x1FFull)) {
+            stat_disp_stale++;
+            disp_bin[bin][0]++;
+        }
+        if (stat_disp_fields > 1 && (inorder & 0x1FFull) != last) {
+            stat_disp_switch++;
+            disp_bin[bin][1]++;
+        }
+    }
+    last = inorder & 0x1FFull;
+}
+
 void ps2_gs_rt_report(void) {
     u32 i;
+    ps2_log("gs: shown buffer: %llu of %llu fields had a newer buffer address written than "
+            "the one for this point in the queue (%llu changes of buffer in order); %s used",
+            (unsigned long long)stat_disp_stale, (unsigned long long)stat_disp_fields,
+            (unsigned long long)stat_disp_switch,
+            disp_ordered() ? "the in-order one was" : "the newest was");
+    for (u32 k = 0; k < 80u; k++)
+        if (disp_bin[k][0] || disp_bin[k][1])
+            ps2_log("gs: shown buffer, fields %u-%u: %u mismatched, %u changes",
+                    k * 500u, k * 500u + 499u, disp_bin[k][0], disp_bin[k][1]);
     char line[256] = {0};
     int n = 0;
     for (i = 0; i < gs_rt_n; i++)
@@ -4321,6 +4386,7 @@ static void texrep_forget(void) {
     memset(texcache, 0, sizeof texcache);
     memset(texmembers, 0, sizeof texmembers);
     memset(texidx, 0, sizeof texidx);
+    ps2_texskip_reset();
     ++gs_validation_seq;
     gs_state_ver++;
 }
@@ -4328,6 +4394,7 @@ static void texrep_forget(void) {
 int ps2_gs_present_now(void) {
     u64 fb;
     if (ps2_texrep_poll(ps2_kernel_vblank_count())) texrep_forget();
+    disp_check();
     fb = dispfb_reg();
     u32 dw = ps2_gs_display_width(), dh = ps2_gs_display_height();
     u32 dbx = (u32)((fb >> 32) & 0x7FFull);
@@ -4508,15 +4575,15 @@ void ps2_gs_hwreg_stream(const void *data, u32 qwc) {
 }
 
 static u64 display_reg(void) {
-    u64 pmode = ps2_gs_priv_read(0x12000000u);
-    if (pmode & 2ull) return ps2_gs_priv_read(0x120000A0u);
-    return ps2_gs_priv_read(0x12000080u);
+    u64 pmode = disp_priv(0x12000000u);
+    if (pmode & 2ull) return disp_priv(0x120000A0u);
+    return disp_priv(0x12000080u);
 }
 
 static u64 dispfb_reg(void) {
-    u64 pmode = ps2_gs_priv_read(0x12000000u);
-    if (pmode & 2ull) return ps2_gs_priv_read(0x12000090u);
-    return ps2_gs_priv_read(0x12000070u);
+    u64 pmode = disp_priv(0x12000000u);
+    if (pmode & 2ull) return disp_priv(0x12000090u);
+    return disp_priv(0x12000070u);
 }
 
 u32 ps2_gs_display_width(void) {
