@@ -187,6 +187,7 @@ void ps2_settings_defaults(ps2_settings *s) {
     s->present_mode = PS2_PRESENT_MAILBOX;
     s->ui_scale = 1.0f;
     s->block_input_in_menu = 1;
+    s->debug_hotkeys = 0;
     ps2_settings_default_bindings(s, 1, 1);
     s->deadzone = 0.0f;
     s->axis_scale = 1.33f;
@@ -235,6 +236,7 @@ static void sanitize(ps2_settings *s) {
     s->show_fps = s->show_fps != 0;
     s->ui_scale = clampf(s->ui_scale, 0.5f, 3.0f);
     s->block_input_in_menu = s->block_input_in_menu != 0;
+    s->debug_hotkeys = s->debug_hotkeys != 0;
     for (int a = 0; a < PS2_ACT_COUNT; a++)
         for (int k = 0; k < PS2_BIND_SLOTS; k++) {
             if (s->key[a][k] < 0 || s->key[a][k] >= SDL_SCANCODE_COUNT) s->key[a][k] = 0;
@@ -292,6 +294,8 @@ static const cfg_field fields[] = {
     FF("display", "menu_scale", ui_scale, "0.5..3"),
     FI("input", "debug_views", debug_views, "1 F2 and F3 cycle the debugging depth views"),
     FI("input", "block_game_input_in_menu", block_input_in_menu, "1 on"),
+    FI("input", "debug_hotkeys", debug_hotkeys,
+       "1 diagnostic capture buttons: F5 scene capture, F6 graphics recording, F7 draw trace, F8 state capture, F9 frame capture, F10 counters"),
     FF("analog", "deadzone", deadzone, "PCSX2 Analog Deadzone, both sticks, 0..1"),
     FF("analog", "axis_scale", axis_scale, "PCSX2 Analog Sensitivity, 0.01..2 (default 1.33)"),
     FF("analog", "button_deadzone", button_deadzone, "PCSX2 Button/Trigger Deadzone, 0..1"),

@@ -65,6 +65,7 @@ typedef struct ps2_settings {
     int   show_fps;
     float ui_scale;
     int   block_input_in_menu;
+    int   debug_hotkeys; /* 1: F5-F10 diagnostic capture buttons work */
     int   key[PS2_ACT_COUNT][PS2_BIND_SLOTS];
     int   pad[PS2_ACT_COUNT][PS2_BIND_SLOTS];
     float deadzone;

@@ -4,6 +4,7 @@
 #include "ps2_game.h"
 #include "ps2_texdump.h"
 #include "ps2_texrep.h"
+#include "ps2_vk.h"
 
 #include "imgui.h"
 #include "imgui_impl_sdl3.h"
@@ -642,6 +643,14 @@ void tab_rendering() {
 
     env_note("PS2_NO_MIP", "turns the game's mipmaps off, which garbles distant terrain");
 
+    if (ImGui::Button("Capture this scene")) {
+        ps2_vk_capture_scene();
+        ps2_ui_set_visible(0);
+    }
+    help("The same as F5 (a diagnostic capture button). Closes this menu and saves the next moment of the game "
+         "(picture, draw list, and textures) into the captures folder, for looking "
+         "into how something is drawn. The files are the game's artwork.");
+
     {
         ps2_texrep_status rep;
         ps2_texrep_get_status(&rep);
@@ -723,6 +732,9 @@ void tab_keyboard() {
     if (ImGui::Checkbox("Cycle debug views (F2 and F3)", &dv)) { ps2_cfg.debug_views = dv; changed(0); }
     ImGui::SetItemTooltip("Depth views for debugging: F3 cycles off, grey, and bands, and F2 picks the "
                           "buffer. Off by default.");
+    bool dk = ps2_cfg.debug_hotkeys != 0;
+    if (ImGui::Checkbox("Diagnostic capture buttons (F5 to F10)", &dk)) { ps2_cfg.debug_hotkeys = dk; changed(0); }
+    ImGui::SetItemTooltip("Captures and state dumps, for tracking down problems. Off by default.");
 }
 
 void tab_controller() {

@@ -68,6 +68,7 @@ enum { PS2_VK_POINTS = 0, PS2_VK_LINES = 1, PS2_VK_TRIANGLES = 2 };
 
 int  ps2_vk_enabled(void);
 int  ps2_vk_closed(void);
+void ps2_vk_capture_scene(void);      /* what F5 does */
 
 void ps2_vk_draw(int topology, const ps2_vk_state *st,
                  const ps2_vk_vertex *v, int n);

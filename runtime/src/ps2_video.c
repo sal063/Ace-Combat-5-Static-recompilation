@@ -15,6 +15,8 @@
 #include <errno.h>
 #include <time.h>
 
+static void drawlog_capture(void);          /* frame capture, defined with rec_one */
+
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 #include <vulkan/vulkan.h>
@@ -4965,7 +4967,7 @@ static void pump_events(void) {
             break;
         case SDL_EVENT_KEY_DOWN:
             if (e.key.key == SDLK_ESCAPE && !window_hidden) window_closed = 1;
-            if (e.key.key == SDLK_F9) {
+            if (e.key.key == SDLK_F9 && ps2_cfg.debug_hotkeys) {
                 ps2_capture_request = 1;
                 ps2_log("capture: requested; the next field will be captured");
                 printf("[F9] capturing this screen...\n");
@@ -4990,27 +4992,28 @@ static void pump_events(void) {
                 ps2_log("depth-view: buffer %d (-1 = choose; last chosen %u)",
                         depth_view_pick, depth_view_auto);
             }
-            if (e.key.key == SDLK_F6) {
+            if (e.key.key == SDLK_F5 && !e.key.repeat && ps2_cfg.debug_hotkeys) drawlog_capture();
+            if (e.key.key == SDLK_F6 && ps2_cfg.debug_hotkeys) {
                 int was = ps2_cap_active();
                 ps2_cap_toggle();
                 printf(was ? "[F6] capture stopping at the next field...\n"
                            : "[F6] capture armed; press F6 again to stop it\n");
                 fflush(stdout);
             }
-            if (e.key.key == SDLK_F7) {
+            if (e.key.key == SDLK_F7 && ps2_cfg.debug_hotkeys) {
                 trace_frame = stat_frames + 1u;
                 ps2_log("draw trace: frame %llu armed from F7",
                         (unsigned long long)trace_frame);
                 printf("[F7] tracing next frame's draws...\n");
                 fflush(stdout);
             }
-            if (e.key.key == SDLK_F8) {
+            if (e.key.key == SDLK_F8 && ps2_cfg.debug_hotkeys) {
                 ps2_statecap_request("hotkey");
                 ps2_log("state: capture requested from F8");
                 printf("[F8] capturing machine state...\n");
                 fflush(stdout);
             }
-            if (e.key.key == SDLK_F10) {
+            if (e.key.key == SDLK_F10 && ps2_cfg.debug_hotkeys) {
                 ps2_diag_armed = !ps2_diag_armed;
                 ps2_log("capture: censuses %s",
                         ps2_diag_armed ? "ON" : "off");
@@ -5429,9 +5432,156 @@ static void ps2_vk_draw_inner(int topology, const ps2_vk_state *st,
     }
 }
 
+/* A frame capture for looking at how the game draws something: every draw
+ * between one present call and the next goes to <folder>/draws.tsv, with each
+ * texture used (colour tex_N.ppm, alpha tex_N_a.ppm) and, for F5, a picture.
+ * F5 captures the screen in front of you into captures/<date-time>/.
+ * PS2_DRAWLOG=<present> does the same at a chosen present call, into drawlog/.
+ * Everything saved is game artwork. */
+static u64 drawlog_present;
+static long long drawlog_at = -2;      /* -2 until PS2_DRAWLOG is read */
+static u32 drawlog_request;            /* bumped to start a new capture */
+static int drawlog_picture;
+static u64 drawlog_picture_at;
+static char drawlog_dir[96] = "drawlog";
+static u8 drawlog_done[VK_MAX_TEXTURES / 8 + 1];
+
+static int drawlog_delay;             /* present calls until a menu capture */
+
+void ps2_vk_capture_scene(void) { drawlog_delay = 20; }
+
+static void drawlog_capture(void) {
+    char stamp[32];
+    time_t now = time(NULL);
+    strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", localtime(&now));
+    snprintf(drawlog_dir, sizeof drawlog_dir, "captures/%s", stamp);
+    ps2_mkdir_p("captures");
+    ps2_mkdir_p(drawlog_dir);
+    drawlog_at = (long long)drawlog_present + 1;
+    drawlog_picture = 1;
+    drawlog_picture_at = drawlog_present + 2u;
+    __atomic_add_fetch(&drawlog_request, 1u, __ATOMIC_RELEASE);
+    ps2_log("drawlog: F5, capturing to '%s'", drawlog_dir);
+    printf("[F5] saving this frame to %s\n", drawlog_dir);
+}
+
+static void drawlog_texture(u32 idx) {
+    char path[160];
+    if (drawlog_done[idx / 8] & (1u << (idx % 8))) return;
+    drawlog_done[idx / 8] |= (u8)(1u << (idx % 8));
+    const u8 *px = __atomic_load_n(&textures[idx].rgba, __ATOMIC_ACQUIRE);
+    if (!px) return;
+    for (int alpha = 0; alpha < 2; alpha++) {
+        snprintf(path, sizeof path, "%s/tex_%u%s.ppm", drawlog_dir, idx,
+                 alpha ? "_a" : "");
+        FILE *f = fopen(path, "wb");
+        if (!f) return;
+        fprintf(f, "P6\n%u %u\n255\n", textures[idx].w, textures[idx].h);
+        for (size_t i = 0; i < (size_t)textures[idx].w * textures[idx].h; i++)
+            for (int c = 0; c < 3; c++) fputc(px[i * 4 + (alpha ? 3 : c)], f);
+        fclose(f);
+    }
+}
+
+static void drawlog_note(int topology, const ps2_vk_state *st,
+                         const ps2_vk_vertex *v, int n, u32 depth_key) {
+    static FILE *log;
+    static u32 serial, started;
+    static int logging;
+    if (drawlog_at == -2) {
+        const char *e = getenv("PS2_DRAWLOG");
+        drawlog_at = e ? atoll(e) : -1;
+    }
+    u32 request = __atomic_load_n(&drawlog_request, __ATOMIC_ACQUIRE);
+    if (request != started) {          /* a new F5 capture */
+        started = request;
+        if (log) fclose(log);
+        log = NULL;
+        serial = 0;
+        logging = 0;
+        memset(drawlog_done, 0, sizeof drawlog_done);
+    }
+    /* Six present calls, ending on a batch boundary: some bring no new draws
+     * and some only a few, so a shorter window can miss the whole frame. */
+    if (logging && rec_ndraws == 0
+        && drawlog_present >= (u64)drawlog_at + 6u) {
+        logging = 0;
+        fclose(log);
+        log = NULL;
+        drawlog_at = -1;
+        ps2_log("drawlog: %u draws saved to '%s'", serial, drawlog_dir);
+        return;
+    }
+    if (drawlog_at < 0 || drawlog_present < (u64)drawlog_at || n <= 0
+        || (!logging && rec_ndraws != 0))
+        return;
+    if (!log) {
+        logging = 1;
+        char path[160];
+        ps2_mkdir_p(drawlog_dir);
+        snprintf(path, sizeof path, "%s/draws.tsv", drawlog_dir);
+        log = fopen(path, "w");
+        if (!log) { drawlog_at = -1; return; }
+        fprintf(log, "n\tpresent\ttopo\tverts\trt\tfbpsm\tfbmask\tabe\tabcd\tfix"
+                     "\tate\tatst\taref\tafail\tdate\tdatm\tfba\tztst\tzw"
+                     "\ttme\ttex\ttexw\ttexh\ttexrt\ttfx\ttcc\ttexamin\ttexamax"
+                     "\tvamin\tvamax\tx0\ty0\tx1\ty1\ts0\tt0\ts1\tt1\tdkey\tfge\tfogcol\tfmin\tfmax\tzmin\tzmax\n");
+    }
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f, a0 = 1e9f, a1 = -1e9f;
+    float f0 = 1e9f, f1 = -1e9f, z0 = 1e9f, z1 = -1e9f;
+    for (int i = 0; i < n; i++) {
+        if (v[i].fog < f0) f0 = v[i].fog;
+        if (v[i].fog > f1) f1 = v[i].fog;
+        if (v[i].z < z0) z0 = v[i].z;
+        if (v[i].z > z1) z1 = v[i].z;
+    }
+    float s0 = 1e9f, t0 = 1e9f, s1 = -1e9f, t1 = -1e9f;
+    for (int i = 0; i < n; i++) {
+        float q = st->fst || v[i].q == 0.0f ? 1.0f : v[i].q;
+        float a = v[i].a, ts = v[i].s / q, tt = v[i].t / q;
+        if (v[i].x < x0) x0 = v[i].x;
+        if (v[i].x > x1) x1 = v[i].x;
+        if (v[i].y < y0) y0 = v[i].y;
+        if (v[i].y > y1) y1 = v[i].y;
+        if (a < a0) a0 = a;
+        if (a > a1) a1 = a;
+        if (ts < s0) s0 = ts;
+        if (ts > s1) s1 = ts;
+        if (tt < t0) t0 = tt;
+        if (tt > t1) t1 = tt;
+    }
+    int tex = st->tme && !st->tex_rt && st->tex_index < ntextures
+                  ? (int)st->tex_index : -1;
+    int tamin = -1, tamax = -1;
+    if (tex >= 0) {
+        const u8 *px = __atomic_load_n(&textures[tex].rgba, __ATOMIC_ACQUIRE);
+        if (px) {
+            tamin = 255; tamax = 0;
+            for (size_t i = 0; i < (size_t)textures[tex].w * textures[tex].h; i++) {
+                int a = px[i * 4 + 3];
+                if (a < tamin) tamin = a;
+                if (a > tamax) tamax = a;
+            }
+        }
+        drawlog_texture((u32)tex);
+    }
+    fprintf(log, "%u\t%llu\t%d\t%d\t%u\t%u\t%08x\t%d\t%u%u%u%u\t%u\t%d\t%u\t%u\t%u"
+                 "\t%d\t%d\t%d\t%u\t%d\t%d\t%d\t%g\t%g\t%u\t%u\t%d\t%d\t%d"
+                 "\t%g\t%g\t%.0f\t%.0f\t%.0f\t%.0f\t%.3f\t%.3f\t%.3f\t%.3f\t%x\t%d\t%06x\t%.4f\t%.4f\t%.8g\t%.8g\n",
+            serial++, (unsigned long long)drawlog_present, topology, n, st->rt,
+            st->fb_psm, st->fb_mask, st->abe, st->alpha_a, st->alpha_b,
+            st->alpha_c, st->alpha_d, st->alpha_fix, st->ate, st->atst, st->aref,
+            st->afail, st->date, st->datm, st->fba, st->zte ? st->ztst : 1u,
+            st->zwrite, st->tme, tex, st->tex_w, st->tex_h, st->tex_rt, st->tfx,
+            st->tcc, tamin, tamax, a0, a1, x0, y0, x1, y1, s0, t0, s1, t1,
+            depth_key, st->fge, st->fogcol, f0, f1, z0, z1);
+    fflush(log);
+}
+
 static void rec_one(int topology, const ps2_vk_state *st,
                     const ps2_vk_vertex *v, int n, u32 flags, u32 depth_key) {
     vk_draw *d;
+    drawlog_note(topology, st, v, n, depth_key);
     if (st->tme && !st->tex_rt && st->tex_index < ntextures)
         textures[st->tex_index].rec_seq = tex_rec_seq;
     for (u32 ch = 0; ch < 4; ch++)
@@ -5737,6 +5887,21 @@ int ps2_vk_present(u32 disp_x, u32 disp_y, u32 disp_w, u32 disp_h, u32 rt) {
                     frame_done, frame_requested);
     }
     if (window_closed) return 0;
+    drawlog_present++;
+    {   static long long capture_at = -2;   /* PS2_CAPTURE_AT=<present>, for tests */
+        if (capture_at == -2) {
+            const char *e = getenv("PS2_CAPTURE_AT");
+            capture_at = e ? atoll(e) : -1;
+        }
+        if (capture_at >= 0 && drawlog_present == (u64)capture_at) drawlog_capture();
+        if (drawlog_delay > 0 && --drawlog_delay == 0) drawlog_capture();
+    }
+    if (drawlog_picture && drawlog_present >= drawlog_picture_at) {
+        char path[160];
+        drawlog_picture = 0;
+        snprintf(path, sizeof path, "%s/screen.ppm", drawlog_dir);
+        ps2_vk_screenshot(path);
+    }
 
     {
         static long shot_every = -1;

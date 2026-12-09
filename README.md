@@ -156,7 +156,13 @@ Other keys:
 - **Esc** quits, or closes the settings menu if it's open
 - **F1** cycles ambient occlusion: off, on, and occlusion only
 - **F2** and **F3** are depth views for debugging: F3 cycles off, grey, and bands, and F2 picks which buffer is shown. They are off unless you tick **Cycle debug views** in the Keyboard tab or set `debug_views = 1` under `[input]` in the settings file
-- **F6 to F10** are debugging hotkeys (captures and state dumps), you can ignore them
+- **Diagnostic capture buttons** (F5 to F10) are off unless you tick **Diagnostic capture buttons** in the Keyboard tab or set `debug_hotkeys = 1` under `[input]` in the settings file:
+  - **F5** saves a scene capture (picture, draw list, and textures) into the `captures` folder
+  - **F6** starts or stops a graphics recording
+  - **F7** traces the next frame's draw calls to the log
+  - **F8** captures the machine state
+  - **F9** captures the graphics data for the current screen
+  - **F10** turns extra diagnostic counters on or off
 
 ## Texture packs
 
