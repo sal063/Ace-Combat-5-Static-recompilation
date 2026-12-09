@@ -151,7 +151,7 @@ You can rebind all of it in the settings menu.
 
 Other keys:
 
-- **F4** opens and closes the settings menu
+- **F4**, or clicking both sticks together, opens and closes the settings menu
 - **F11** or **Alt+Enter** toggles fullscreen
 - **Esc** quits, or closes the settings menu if it's open
 - **F1** cycles ambient occlusion: off, on, and occlusion only

@@ -1,4 +1,5 @@
 #define IMGUI_DEFINE_MATH_OPERATORS
+#include <algorithm>
 #include "ps2_ui.h"
 #include "ps2_settings.h"
 #include "ps2_game.h"
@@ -883,6 +884,26 @@ void draw_fps() {
     ImGui::End();
 }
 
+/* How to open the menu, shown at game start. */
+float g_start_note = 10.0f;
+
+void draw_start_note() {
+    ImGuiIO &io = ImGui::GetIO();
+    const char *text = "Press F4 or LS+RS for menu";
+    g_start_note -= std::min(io.DeltaTime, 0.1f);   /* a loading pause does not use it up */
+
+    ImDrawList *list = ImGui::GetBackgroundDrawList();
+    const float edge = std::max(1.0f, std::round(g_dpi * ps2_cfg.ui_scale));
+    const ImVec2 at(std::floor(io.DisplaySize.x - ImGui::CalcTextSize(text).x - 14.0f * g_dpi),
+                    std::floor(14.0f * g_dpi));
+    for (int y = -1; y <= 1; y++)
+        for (int x = -1; x <= 1; x++)
+            if (x || y) list->AddText(ImVec2(at.x + edge * (float)x, at.y + edge * (float)y),
+                                      IM_COL32(0, 0, 0, 255), text);
+    list->AddText(at, IM_COL32_WHITE, text);
+}
+
+
 void draw_menu() {
     ImGuiIO &io = ImGui::GetIO();
     float s = g_dpi * ps2_cfg.ui_scale;
@@ -1014,6 +1035,17 @@ int ps2_ui_event(const SDL_Event *e) {
         return 1;
     }
     if (g_cap != CAP_NONE && capture_event(e)) return 1;
+    /* Both sticks clicked together do what F4 does. */
+    if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN
+        && (e->gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_STICK
+            || e->gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK)) {
+        SDL_Gamepad *pad = SDL_GetGamepadFromID(e->gbutton.which);
+        if (pad && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_STICK)
+            && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_STICK)) {
+            ps2_ui_set_visible(!g_visible);
+            return 1;
+        }
+    }
     if (!g_visible) {
         if (e->type == SDL_EVENT_GAMEPAD_ADDED || e->type == SDL_EVENT_GAMEPAD_REMOVED)
             ImGui_ImplSDL3_ProcessEvent(e);
@@ -1028,7 +1060,7 @@ int ps2_ui_event(const SDL_Event *e) {
 }
 
 void ps2_ui_draw(VkCommandBuffer cmd) {
-    if (!g_init || (!g_visible && !ps2_cfg.show_fps)) return;
+    if (!g_init || (!g_visible && !ps2_cfg.show_fps && g_start_note <= 0.0f)) return;
     ImGuiIO &io = ImGui::GetIO();
     if (g_cap == CAP_PAD) io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
     else io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
@@ -1039,6 +1071,7 @@ void ps2_ui_draw(VkCommandBuffer cmd) {
     ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
     if (ps2_cfg.show_fps) draw_fps();
+    if (g_start_note > 0.0f) draw_start_note();
     if (g_visible) {
         draw_menu();
         draw_capture_popup();

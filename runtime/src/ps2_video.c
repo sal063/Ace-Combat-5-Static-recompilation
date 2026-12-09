@@ -4636,6 +4636,9 @@ static void poll_input(void) {
         }
         value[act] = v;
     }
+    if (gamepad && SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_LEFT_STICK)
+        && SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_RIGHT_STICK))
+        value[PS2_ACT_L3] = value[PS2_ACT_R3] = 0.0f;
     for (int act = 0; act < PS2_ACT_BUTTONS; act++) {
         int held;
         if (act == PS2_ACT_L2)
