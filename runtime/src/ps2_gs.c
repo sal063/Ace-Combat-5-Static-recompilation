@@ -1,3 +1,4 @@
+#include "ps2_texrep.h"
 #include "ps2_runtime.h"
 extern int ps2_gif_path;
 #include "ps2_vk.h"
@@ -1984,6 +1985,66 @@ static void tex_extent(u64 t0, u32 lod, u32 *tbp_io, u32 *tbw_io, u32 *tw_io,
     *tbp_io = tbp; *tbw_io = tbw; *tw_io = tw; *th_io = th;
 }
 
+/* Work out PCSX2's name for the texture about to be uploaded and, if a
+ * replacement exists, write it over the decoded picture.  Mip levels, texture
+ * regions and non-indexed formats other than CT32 are not handled. */
+static void texrep_try(u64 t0, u32 lod, u32 tw, u32 th, u32 *hash) {
+    u32 psm = (u32)((t0 >> 20) & 0x3Full);
+    u32 wl = (u32)((t0 >> 26) & 0xFull), hl = (u32)((t0 >> 30) & 0xFull);
+    u32 w = 1u << wl, h = 1u << hl;
+    u32 tbp = (u32)(t0 & 0x3FFFull) * 256u;
+    u32 tbw = (u32)((t0 >> 14) & 0x3Full) * 64u;
+    int indexed = psm == PSM_T8 || psm == PSM_T4 || psm == PSM_T8H
+                  || psm == PSM_T4HL || psm == PSM_T4HH;
+    static u8 *buf;
+    gs_geom g;
+    ps2_texrep_name name;
+    size_t n = 0;
+    if (lod || (!indexed && psm != 0u) || wl > 10u || hl > 10u
+        || !ps2_texrep_wanted()
+        || !ps2_texrep_wants(psm | (wl << 6) | (hl << 10)))
+        return;
+    if (!buf) buf = (u8 *)malloc((size_t)1024u * 1024u * 4u);
+    if (!buf) return;
+    if (!tbw) tbw = w;
+    gs_psm_geom(psm, &g);
+    if ((psm == PSM_T8 || psm == PSM_T4 || psm == 0u) && w >= g.bw && h >= g.bh) {
+        /* The raw blocks, still arranged as in video memory. */
+        u32 ppr = tbw / g.pw;
+        if (!ppr) ppr = 1;
+        for (u32 y = 0; y < h; y += g.bh)
+            for (u32 x = 0; x < w; x += g.bw) {
+                u32 page = (y / g.ph) * ppr + x / g.pw;
+                u32 block = g.tab[((y % g.ph) / g.bh) * g.tabcols
+                                  + (x % g.pw) / g.bw];
+                u64 at = (u64)tbp + (u64)page * 8192u + (u64)block * 256u;
+                if (at + 256u > GS_VRAM_SIZE) return;
+                memcpy(buf + n, gs_vram + at, 256u);
+                n += 256u;
+            }
+    } else {
+        /* Decoded rows: a byte per texel if indexed, else four. */
+        for (u32 y = 0; y < h; y++)
+            for (u32 x = 0; x < w; x++) {
+                u32 v = vram_get(tbp, tbw, x, y, psm);
+                if (indexed) buf[n++] = (u8)v;
+                else { memcpy(buf + n, &v, 4); n += 4; }
+            }
+    }
+    name.tex_hash = ps2_texrep_hash(buf, n);
+    name.has_clut = indexed;
+    name.clut_hash = 0;
+    if (indexed) {
+        u32 clut[256];
+        u32 entries = psm == PSM_T8 || psm == PSM_T8H ? 256u : 16u;
+        for (u32 e = 0; e < entries; e++) clut[e] = clut_entry(e);
+        name.clut_hash = ps2_texrep_hash(clut, (size_t)entries * 4u);
+    }
+    name.bits = psm | (wl << 6) | (hl << 10);
+    if (ps2_texrep_apply(&name, w, h, tex_scratch, tw, th))
+        *hash ^= 0x7E57AB1Eu;      /* different pixels, different version */
+}
+
 static u32 current_texture_inner(float *out_w, float *out_h);
 static u32 current_texture(float *out_w, float *out_h) {
     u32 r;
@@ -2337,6 +2398,7 @@ static u32 current_texture_inner(float *out_w, float *out_h) {
             }
         }
     }
+    texrep_try(t0, lod, tw, th, &hash);
     {
         u32 idx = ps2_vk_texture(key, hash, tex_scratch, tw, th);
         u32 slot = texcache_next++ % TEXCACHE_N;

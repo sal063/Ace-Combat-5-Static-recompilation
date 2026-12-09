@@ -158,6 +158,18 @@ Other keys:
 - **F2** and **F3** are depth views for debugging: F3 cycles off, grey, and bands, and F2 picks which buffer is shown. They are off unless you tick **Cycle debug views** in the Keyboard tab or set `debug_views = 1` under `[input]` in the settings file
 - **F6 to F10** are debugging hotkeys (captures and state dumps), you can ignore them
 
+## Texture packs
+
+The game can draw replacement textures in place of its own. No textures come with this project; you bring your own.
+
+Make a `texture_replacements` folder in the folder you start the game from and put a pack's PNG files in it (`PS2_TEXREP_DIR` moves it). The files have to be named the way PCSX2 names texture packs and made for the US disc (SLUS-20851). They can sit in subfolders. **Use replacement textures** in the menu (F4) turns them on and off.
+
+A file has to be the same size as the texture it replaces.
+
+**Save textures to texture_dumps** in the menu saves what the game draws, so you can look at it. Those file names are not the names a pack uses.
+
+Packs hold game artwork, so don't share them or commit them to a repository.
+
 ## Mods
 
 Mods go in a `mods` folder in whatever folder you start the game from, one folder per mod. Nothing gets repacked or rebuilt. The game reads its files through a layered file system, and a mod is just another layer on top of the disc. That works the same with the ISO and with extracted disc files.

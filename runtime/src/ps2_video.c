@@ -5,6 +5,7 @@
 #include "ps2_vk.h"
 #include "ps2_settings.h"
 #include "ps2_ui.h"
+#include "ps2_texdump.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -5658,6 +5659,7 @@ u32 ps2_vk_texture(u64 key, u32 hash, const u8 *rgba, u32 w, u32 h) {
     size_t bytes = (size_t)w * h * 4u;
     u32 i, spare = 0xFFFFFFFFu;
     if (!vk_ready || !w || !h) return 0xFFFFFFFFu;
+    ps2_texdump_offer(key, hash, rgba, w, h);
     for (s32 c = tex_first(key); c >= 0; c = tex_next[c]) {
         i = (u32)c;
         if (textures[i].key != key || textures[i].w != w || textures[i].h != h)

@@ -1,6 +1,9 @@
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include "ps2_ui.h"
 #include "ps2_settings.h"
+#include "ps2_game.h"
+#include "ps2_texdump.h"
+#include "ps2_texrep.h"
 
 #include "imgui.h"
 #include "imgui_impl_sdl3.h"
@@ -638,6 +641,38 @@ void tab_rendering() {
                        "towards the horizon. Costs a little GPU time.");
 
     env_note("PS2_NO_MIP", "turns the game's mipmaps off, which garbles distant terrain");
+
+    {
+        ps2_texrep_status rep;
+        ps2_texrep_get_status(&rep);
+        bool on = ps2_cfg.texture_replacements != 0;
+        if (ImGui::Checkbox("Use replacement textures", &on)) {
+            ps2_cfg.texture_replacements = on;
+            changed(0);
+        }
+        help("Uses PNG files in the texture_replacements folder that are named the way "
+             "PCSX2 names texture packs. Only files the same size as the original work "
+             "so far. A change shows as the game reloads each texture; restart to be "
+             "sure. New files are found at the next start.");
+        ImGui::Text("%u files, %u seen in game%s", rep.files, rep.matched,
+                    rep.wrong_size ? " (some are larger and not applied yet)" : "");
+    }
+
+    {
+        ps2_texdump_status dump;
+        ps2_texdump_get_status(&dump);
+        bool on = dump.enabled != 0;
+        if (ImGui::Checkbox("Save textures to texture_dumps (this session)", &on))
+            ps2_texdump_set_enabled(on);
+        help("For looking at the game's textures, and what could be replaced. Writes each "
+             "new one as a PNG as the game loads it, up to 6000 files or 400 MB. Off at "
+             "every start. The files are the game's artwork: don't share them. "
+             "Transparency is kept as the game stores it, so many look faint.");
+        if (dump.saved || dump.skipped_busy)
+            ImGui::Text("%u saved (%.0f MB), %u changing frames skipped%s", dump.saved,
+                        (double)dump.bytes / 1048576.0, dump.skipped_busy,
+                        dump.full ? " -- stopped" : "");
+    }
 
     ImGui::SeparatorText("Frames");
     bool di = ps2_cfg.deinterlace != 0;

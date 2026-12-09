@@ -43,6 +43,7 @@ typedef struct ps2_settings {
     float sharpen;
     int   ao;            /* 0 off, 1 on, 2 shading only (AC Zero experiment) */
     float ao_strength;   /* the most a pixel is darkened, 0..1 */
+    int   texture_replacements;   /* use files in texture_replacements */
     int   scale_filter;
     int   debug_views;   /* 1: F2 and F3 cycle the depth views */
     float brightness;
