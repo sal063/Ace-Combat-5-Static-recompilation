@@ -10,6 +10,8 @@ The game is fully playable.
 
 There's no game code or assets in this repo. You bring your own copy of the game and the recompiler builds the C code from it on your machine, which is also why `generated/` is in `.gitignore`.
 
+**On a Mac?** See [BUILD_MACOS.md](BUILD_MACOS.md) for Apple Silicon build steps.
+
 ## What you need
 
 - **The game.** The US release, serial SLUS-20851, as an ISO or as the extracted disc files. Other regions won't work because the config files are tied to addresses in the US executable.
@@ -153,7 +155,7 @@ Other keys:
 
 - **F4** opens and closes the settings menu
 - **F11** or **Alt+Enter** toggles fullscreen
-- **Esc** quits, or closes the settings menu if it's open
+- **Esc** asks before quitting (Return or Y quits, Esc or N goes back), or closes the settings menu if it's open
 - **F6 to F10** are debugging hotkeys (captures and state dumps), you can ignore them
 
 ## Mods
@@ -187,7 +189,7 @@ The PS2's VU1 runs small vector programs that the game uploads to it while it's 
    .\build\gcc\ac5.exe --data generated --disc "C:\path\to\game.iso" --watchdog 0
    ```
 
-   Get through the menus and into a mission, because some of the programs only get uploaded once you're actually flying. A short run that never leaves the menus only records the menu programs. Quit with Esc when you're done, and on the way out it writes `out\vu_programs\` (a `manifest.json` plus a `.bin` for each program).
+   Get through the menus and into a mission, because some of the programs only get uploaded once you're actually flying. A short run that never leaves the menus only records the menu programs. Quit with Esc (then Return) when you're done, and on the way out it writes `out\vu_programs\` (a `manifest.json` plus a `.bin` for each program).
 
 2. Turn them into C. `PYTHONPATH` still needs to point at `tools` for this:
 
