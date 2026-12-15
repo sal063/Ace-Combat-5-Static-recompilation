@@ -117,6 +117,9 @@ static void gs_shadow_save(u32 p) {
     u16 obw = gs_page_owner_bw[p];
     u32 i;
     if (!old || old == gs_dirty_owner) return;
+    /* Only shadow whole page-aligned texture owners; sub-page transfers share
+     * pages without overwriting sibling glyphs and must always read live VRAM. */
+    if ((old & (GS_PAGE_BYTES - 1u)) != 1u) return;
     for (i = gs_shadow_head[p]; i; i = gs_shadow[i - 1u].next)
         if (gs_shadow[i - 1u].owner == old) {
             memcpy(gs_shadow[i - 1u].data, gs_vram + (size_t)p * GS_PAGE_BYTES,
@@ -126,12 +129,29 @@ static void gs_shadow_save(u32 p) {
             return;
         }
     if (gs_shadow_n >= GS_SHADOW_MAX) {
-        if (!gs_shadow_full) {
-            gs_shadow_full = 1;
-            ps2_log("gs: page shadows exhausted at %u -- buffers losing pages "
-                    "from here on will read whatever overwrote them",
-                    (unsigned)GS_SHADOW_MAX);
+        /* Recycle the oldest shadow slot instead of freezing stale entries. */
+        u32 victim = 0, k;
+        u32 old_ep = gs_shadow[0].epoch;
+        u16 *pp;
+        for (k = 1; k < GS_SHADOW_MAX; k++) {
+            if (gs_shadow[k].epoch < old_ep) {
+                old_ep = gs_shadow[k].epoch;
+                victim = k;
+            }
         }
+        pp = &gs_shadow_head[gs_shadow[victim].page];
+        while (*pp && *pp != (u16)(victim + 1u))
+            pp = &gs_shadow[*pp - 1u].next;
+        if (*pp == (u16)(victim + 1u)) *pp = gs_shadow[victim].next;
+        memcpy(gs_shadow[victim].data, gs_vram + (size_t)p * GS_PAGE_BYTES,
+               GS_PAGE_BYTES);
+        gs_shadow[victim].owner = old;
+        gs_shadow[victim].owner_bw = obw;
+        gs_shadow[victim].page = p;
+        gs_shadow[victim].epoch = gs_page_epoch[p];
+        gs_shadow[victim].next = gs_shadow_head[p];
+        gs_shadow_head[p] = (u16)(victim + 1u);
+        gs_shadow_saves++;
         return;
     }
     {
@@ -188,7 +208,8 @@ static int gs_shadow_off(void);
 
 static u32 gs_content_epoch(u32 tbp, u32 tbw, u32 lo, u32 hi) {
     u32 p, plo, phi, m = 0, own = 0;
-    if (gs_shadow_off()) return gs_range_epoch(lo, hi);
+    if (gs_shadow_off() || (tbp & (GS_PAGE_BYTES - 1u)) != 0u)
+        return gs_range_epoch(lo, hi);
     if (hi > (u32)GS_VRAM_SIZE) hi = (u32)GS_VRAM_SIZE;
     if (lo >= hi) return 0;
     plo = lo / GS_PAGE_BYTES;
@@ -235,7 +256,7 @@ static int gs_shadow_off(void) {
 
 static int gs_shadow_build(u32 tbp, u32 tbw, u32 lo, u32 hi) {
     u32 p, plo, phi, own = 0, redir = 0;
-    if (gs_shadow_off()) return 0;
+    if (gs_shadow_off() || (tbp & (GS_PAGE_BYTES - 1u)) != 0u) return 0;
     if (hi > (u32)GS_VRAM_SIZE) hi = (u32)GS_VRAM_SIZE;
     if (lo >= hi) return 0;
     plo = lo / GS_PAGE_BYTES;
@@ -1074,9 +1095,15 @@ static int blk_walk(u32 dbp, u32 dbw, u32 dpsm, u32 x, u32 y, u32 w, u32 h,
     return 0;
 }
 
+typedef struct { u32 lo, hi; } blk_span;
+
 static int blk_mark(u32 blk, void *u) {
     u32 old = blk_owner[blk];
-    (void)u;
+    blk_span *sp = (blk_span *)u;
+    if (sp) {
+        if (blk < sp->lo) sp->lo = blk;
+        if (blk > sp->hi) sp->hi = blk;
+    }
     if (old != blk_marking && old != 0u && old != 0xFFFFFFFFu)
         uprec_block_lost(blk_slot[blk], old);
     blk_owner[blk] = blk_marking;
@@ -1087,9 +1114,11 @@ static int blk_mark(u32 blk, void *u) {
 static void gs_dirty_rect(u32 dbp, u32 dbw, u32 dpsm, u32 x, u32 y,
                           u32 w, u32 h) {
     gs_geom g;
-    u32 ppr, first, last;
+    blk_span sp = { GS_BLOCKS, 0u };
+    u32 ppr, first, last, lo, hi;
+    int whole_page;
     if (!w || !h) return;
-    blk_walk(dbp, dbw, dpsm, x, y, w, h, blk_mark, NULL);
+    blk_walk(dbp, dbw, dpsm, x, y, w, h, blk_mark, &sp);
     gs_psm_geom(dpsm, &g);
     if (!dbw) dbw = g.pw;
     ppr = dbw / g.pw;
@@ -1098,42 +1127,66 @@ static void gs_dirty_rect(u32 dbp, u32 dbw, u32 dpsm, u32 x, u32 y,
     last  = gs_page_span(&g, dbw, x + w - 1u, y + h - 1u) - 1u;
     if (last < first) last = first;
     gs_fill_note(dbp, dbw, dpsm, w, h);
-    gs_dirty_owner = dbp | 1u;
-    gs_dirty_owner_bw = (u16)dbw;
-    gs_dirty_owner_psm = (u8)dpsm;
-    gs_mark_dirty(dbp + first * GS_PAGE_BYTES,
-                  dbp + (last + 1u) * GS_PAGE_BYTES);
+    whole_page = ((dbp & (GS_PAGE_BYTES - 1u)) == 0u) && x == 0u && y == 0u
+              && w >= g.pw && h >= g.ph;
+    if (whole_page) {
+        gs_dirty_owner = dbp | 1u;
+        gs_dirty_owner_bw = (u16)dbw;
+        gs_dirty_owner_psm = (u8)dpsm;
+    } else {
+        gs_dirty_owner = 0u;
+        gs_dirty_owner_bw = 0u;
+        gs_dirty_owner_psm = 0u;
+    }
+    if (sp.lo <= sp.hi && sp.hi < GS_BLOCKS) {
+        lo = sp.lo * 256u;
+        hi = (sp.hi + 1u) * 256u;
+    } else {
+        lo = dbp + first * GS_PAGE_BYTES;
+        hi = dbp + (last + 1u) * GS_PAGE_BYTES;
+    }
+    gs_mark_dirty(lo, hi);
     gs_dirty_owner = 0;
 }
 
-#define TRXEXT_N 512
-static struct { u32 dbp, w, h, logs; int used; } trx_ext[TRXEXT_N];
+#define TRXEXT_N 4096
+static struct { u32 dbp, w, h, logs, seq; int used; } trx_ext[TRXEXT_N];
+static u32 trx_ext_seq;
 
 static u32 trx_ext_slot(u32 dbp) {
     u32 h = (dbp >> 8) * 2654435761u;
-    return (h >> 23) & (TRXEXT_N - 1u);
+    return (h >> 20) & (TRXEXT_N - 1u);
 }
 
 static int trx_ext_find(u32 dbp, int make) {
-    u32 i = trx_ext_slot(dbp), n;
+    u32 i = trx_ext_slot(dbp), n, oldest = 0, oldest_seq = 0xFFFFFFFFu;
     for (n = 0; n < TRXEXT_N; n++) {
         u32 k = (i + n) & (TRXEXT_N - 1u);
-        if (trx_ext[k].used && trx_ext[k].dbp == dbp) return (int)k;
+        if (trx_ext[k].used && trx_ext[k].dbp == dbp) {
+            trx_ext[k].seq = ++trx_ext_seq;
+            return (int)k;
+        }
         if (!trx_ext[k].used) {
             if (!make) return -1;
             trx_ext[k].used = 1;
             trx_ext[k].dbp = dbp;
             trx_ext[k].w = trx_ext[k].h = 0;
             trx_ext[k].logs = 0;
+            trx_ext[k].seq = ++trx_ext_seq;
             return (int)k;
         }
+        if (trx_ext[k].seq < oldest_seq) {
+            oldest_seq = trx_ext[k].seq;
+            oldest = k;
+        }
     }
-    {   static u32 said;
-        if (make && said++ < 2u)
-            ps2_log("gs: transfer-extent table full (%u) -- dbp=%u is not "
-                    "being recorded", (unsigned)TRXEXT_N, dbp);
-    }
-    return -1;
+    if (!make) return -1;
+    trx_ext[oldest].used = 1;
+    trx_ext[oldest].dbp = dbp;
+    trx_ext[oldest].w = trx_ext[oldest].h = 0;
+    trx_ext[oldest].logs = 0;
+    trx_ext[oldest].seq = ++trx_ext_seq;
+    return (int)oldest;
 }
 
 static void trx_ext_note(u32 dbp, u32 x, u32 y, u32 w, u32 h) {
@@ -1621,16 +1674,15 @@ static u32 clut_entry_at(u32 cbp, u32 cpsm, u32 csm, u32 csa, u32 psm, u32 idx) 
         if (!cw) cw = 64u;
         cx = (u32)(((tc >> 6) & 0x3Full) * 16ull) + e;
         cy = (u32)((tc >> 12) & 0x3FFull);
-    } else if (four) {
-        cw = 64u;
-        cx = e % 8u;
-        cy = e / 8u;
     } else {
+        /* CSM1 256-entry CLUT layout matches both T8 and T4 (for csa=0,
+         * e=0..15 maps to (0..7, 0..1), identical to an 8x2 CLUT). */
         u32 p = (e & ~0x18u) | ((e & 0x08u) << 1) | ((e & 0x10u) >> 1);
         cw = 64u;
         cx = p % 16u;
         cy = p / 16u;
     }
+    (void)four;
 
     if (cpsm == PSM_CT16 || cpsm == PSM_CT16S) {
         u32 r, g, b, a;
@@ -1956,7 +2008,13 @@ static void tex_extent(u64 t0, u32 lod, u32 *tbp_io, u32 *tbw_io, u32 *tw_io,
     gs_mip_level(lod, psm, &tbp, &tbw, &tw, &th);
     *out_w = (float)tw;
     *out_h = (float)th;
-    if (tw > tbw) tw = tbw;
+    {
+        gs_geom tg;
+        u32 stride;
+        gs_psm_geom(psm, &tg);
+        stride = tbw < tg.pw ? tg.pw : tbw;
+        if (tw > stride) tw = stride;
+    }
     {
         u32 ew, eh;
         if (trx_ext_get(tbp, &ew, &eh)) {
@@ -3505,7 +3563,7 @@ void ps2_gs_native_tex_report(void) {
 
 typedef struct {
     uprec *r, *pr;
-    u32 x0, y0, w, h, bits, psm, cpsm;
+    u32 x0, y0, w, h, bits, psm, cpsm, csa;
     int four, indexed;
 } uprec_sel;
 
@@ -3517,6 +3575,7 @@ static int uprec_pick(u32 x0, u32 y0, u32 w, u32 h, uprec_sel *p, u32 *hash_out)
     u32 cbp = (u32)((t0 >> 37) & 0x3FFFull) * 256u;
     u32 cpsm = (u32)((t0 >> 51) & 0xFull);
     u32 csm = (u32)((t0 >> 55) & 1ull);
+    u32 csa = (u32)((t0 >> 56) & 0x1Full);
     u32 bits = psm_upload_bits(psm);
     int four = psm == PSM_T4 || psm == PSM_T4HL || psm == PSM_T4HH;
     int indexed = four || psm == PSM_T8 || psm == PSM_T8H;
@@ -3555,8 +3614,9 @@ static int uprec_pick(u32 x0, u32 y0, u32 w, u32 h, uprec_sel *p, u32 *hash_out)
     }
     hash = uprec_hash(r) ^ (x0 * 73856093u) ^ (y0 * 19349663u) ^ (w * 83492791u) ^ h;
     if (indexed) {
-        u32 pw = four ? 8u : 16u, ph = four ? 2u : 16u;
-        if (cpsm != PSM_CT32 && cpsm != PSM_CT16 && cpsm != PSM_CT16S) {
+        u32 pw = (four && !csa) ? 8u : 16u, ph = (four && !csa) ? 2u : 16u;
+        if ((cpsm != PSM_CT32 && cpsm != PSM_CT16 && cpsm != PSM_CT16S)
+            || csa > 15u) {
             st_upfail[UPF_PSM]++;
             return 0;
         }
@@ -3567,12 +3627,13 @@ static int uprec_pick(u32 x0, u32 y0, u32 w, u32 h, uprec_sel *p, u32 *hash_out)
             return 0;
         }
         hash = (hash * 16777619u) ^ uprec_hash(pr);
+        if (csa) hash = (hash * 16777619u) ^ csa;
     } else if (psm != PSM_CT32) {
         hash = (hash * 16777619u) ^ (u32)(gs_reg[GS_TEXA] ^ (gs_reg[GS_TEXA] >> 32));
     }
     p->r = r; p->pr = pr;
     p->x0 = x0; p->y0 = y0; p->w = w; p->h = h;
-    p->bits = bits; p->psm = psm; p->cpsm = cpsm;
+    p->bits = bits; p->psm = psm; p->cpsm = cpsm; p->csa = csa;
     p->four = four; p->indexed = indexed;
     *hash_out = hash;
     return 1;
@@ -3583,10 +3644,10 @@ static void uprec_fill(const uprec_sel *p, u8 *out) {
     u32 pal[256];
     if (p->indexed) {
         u32 n = p->four ? 16u : 256u;
-        u32 pw = p->four ? 8u : 16u;
         for (u32 e = 0; e < n; e++) {
-            u32 q = p->four ? e : ((e & ~0x18u) | ((e & 0x08u) << 1) | ((e & 0x10u) >> 1));
-            u32 cx = q % pw, cy = q / pw, c;
+            u32 ce = (p->csa * 16u + e) & 0xFFu;
+            u32 q = (ce & ~0x18u) | ((ce & 0x08u) << 1) | ((ce & 0x10u) >> 1);
+            u32 cx = q % 16u, cy = q / 16u, c;
             if (p->cpsm == PSM_CT32) {
                 memcpy(&c, pr->bytes + ((size_t)cy * pr->w + cx) * 4u, 4);
             } else {
