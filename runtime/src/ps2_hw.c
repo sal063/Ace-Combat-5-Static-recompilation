@@ -846,16 +846,15 @@ static struct { u32 madr, n, sum, pos; } ipu_out_log[IPU_OUT_LOG];
 static u32 ipu_out_log_n;
 
 static int ipu_tag_end;
-static u32 ipu_pull_left;
 
-static void dma_ipu_advance(void) {
+static void dma_ipu_advance(u32 pull_left) {
     u32 tags = 0;
     while (dma[4].chcr & 0x100u) {
         if (dma[4].qwc) {
             u32 space = ps2_ipu_in_space();
             u32 n, room;
             const ps2_reg128 *src;
-            if (space > ipu_pull_left) space = ipu_pull_left;
+            if (space > pull_left) space = pull_left;
             if (!space) return;
             n = dma[4].qwc < space ? dma[4].qwc : space;
             room = dma_host_room(dma[4].madr) / 16u;
@@ -873,10 +872,13 @@ static void dma_ipu_advance(void) {
                             dma[4].madr, n, hex);
                 }
             }
-            ps2_ipu_dma_in(src, n);
+            /* Update DMA registers before calling ps2_ipu_dma_in(), because
+             * ps2_ipu_dma_in() can resume a suspended IPU command that pulls
+             * more quadwords re-entrantly via ps2_dmac_ipu_pull(). */
             dma[4].madr += n * 16u;
             dma[4].qwc -= n;
-            ipu_pull_left -= n;
+            pull_left -= n;
+            ps2_ipu_dma_in(src, n);
             continue;
         }
         if (!ipu_tag_end && ((dma[4].chcr >> 2) & 3u) != 1u) {
@@ -924,7 +926,7 @@ static void dma_ipu_advance(void) {
                     ipu_tag_end = 1; break;
             default: dma[4].qwc = 0; ipu_tag_end = 1; break;
             }
-            if (irq) ipu_tag_end = 1;
+            if (irq && (dma[4].chcr & 0x80u)) ipu_tag_end = 1;
         }
     }
     if (!(dma[4].chcr & 0x100u)) return;
@@ -1010,9 +1012,7 @@ void ps2_dmac_ipu_history(void) {
 
 void ps2_dmac_ipu_pull(void) {
     u32 want = ps2_ipu_want();
-    ipu_pull_left = want > 8u ? want : 8u;
-    dma_ipu_advance();
-    ipu_pull_left = 0u;
+    dma_ipu_advance(want > 8u ? want : 8u);
 }
 
 static void dma_start(int ch) {
@@ -1020,10 +1020,8 @@ static void dma_start(int ch) {
     u32 mod = (chcr >> 2) & 3u;
     u32 dir = chcr & 1u;
     if (ch == 4) {
-        ipu_tag_end = 0;
-        ipu_pull_left = 8u;
-        dma_ipu_advance();
-        ipu_pull_left = 0u;
+        if (!dma[4].qwc) ipu_tag_end = 0;
+        dma_ipu_advance(8u);
         return;
     }
     if (ch == 3) {
@@ -1203,7 +1201,7 @@ static void hw_write32(u32 a, u32 v) {
             return;
         case 0x10: dma[ch].madr = v; return;
         case 0x20: dma[ch].qwc = v; return;
-        case 0x30: dma[ch].tadr = v; return;
+        case 0x30: dma[ch].tadr = v; if (ch == 4) ipu_tag_end = 0; return;
         case 0x40: dma[ch].asr0 = v; return;
         case 0x50: dma[ch].asr1 = v; return;
         case 0x80: dma[ch].sadr = v; return;

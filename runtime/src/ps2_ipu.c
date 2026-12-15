@@ -703,6 +703,7 @@ static void cmd_idec(u32 opt) {
         s32 mbt = 0;
         int field = 0;
         if (at_start_code()) { ipu_scd = 1; align_to_start_code(); break; }
+        if (bit_avail() < 24u) { ipu_starved = 1; break; }
         if (!first) {
             s32 inc = 0;
             if (!vlc_get(&t_mbai, &inc) || inc != 1) {
@@ -717,7 +718,6 @@ static void cmd_idec(u32 opt) {
         if (!decode_macroblock(y, cb, cr, 1, 0x3Fu, qsc, field)) break;
         emit_rgb(y, cb, cr, ofm, dte, sgn);
         if (ipu_starved) break;
-        if (bit_avail() < 32u) { ipu_scd = 1; break; }
     }
     in_compact();
 }
