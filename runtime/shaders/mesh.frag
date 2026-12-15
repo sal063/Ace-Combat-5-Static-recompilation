@@ -7,6 +7,8 @@ layout(location = 3) flat in uint v_round_uv;
 layout(location = 0, index = 0) out vec4 out_color;
 layout(location = 0, index = 1) out vec4 out_blend;
 
+layout(constant_id = 0) const bool CAN_DISCARD = true;
+
 layout(set = 0, binding = 0) uniform sampler2D tex;
 
 layout(push_constant) uniform PC {
@@ -90,7 +92,7 @@ void main() {
 
     if (fge) c.rgb = mix(pc.fogcol.rgb, c.rgb, clamp(v_fog, 0.0, 1.0));
 
-    if (ate) {
+    if (CAN_DISCARD && ate) {
         bool pass;
         if      (atst == 0u) pass = false;
         else if (atst == 1u) pass = true;

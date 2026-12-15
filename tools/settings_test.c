@@ -121,12 +121,15 @@ int main(void) {
         a.mouse_enabled = 1; a.mouse_roll = 0; a.mouse_invert_y = 1; a.mouse_sens = 2.5f;
         a.mouse_look_sens = 0.5f;
         a.internal_res = 0;
+        snprintf(a.disc_path, sizeof a.disc_path, "C:/Games/PS2 #1/Ace Combat 5 (USA).iso");
         a.preset = ps2_settings_preset_matches(&a);
         ps2_cfg = a;
         ps2_settings_save();
         memset(&ps2_cfg, 0, sizeof ps2_cfg);
         ps2_settings_load();
         ps2_settings *b = &ps2_cfg;
+        CHECK(strcmp(b->disc_path, a.disc_path) == 0,
+              "disc_path did not round-trip ('%s' vs '%s')", b->disc_path, a.disc_path);
         CHECK(b->preset == a.preset && b->anisotropy == 8 && b->fxaa == 1 && feq(b->sharpen, 0.3f)
               && b->scale_filter == PS2_SCALE_SHARP && feq(b->brightness, -0.12f) && feq(b->gamma, 1.3f),
               "graphics fields did not round-trip");
@@ -334,36 +337,75 @@ int main(void) {
     }
 
     {
-        /* the mission camera's projection scale: narrowed by (4:3 / display aspect)
-         * with the widescreen view on, put back exactly with it off, and left
-         * alone when something else has changed the word */
-        float want = 571.26f * 0.75f, got;
-        u32 w;
-        ps2_w32(0x00440830u, 0x440ED0A3u);
+        /* native Hor+ widescreen camera hook (func_003207F8): widens proj_w (+0x00)
+         * by (display_aspect / (4/3)) and sets recompute flag (+0x1A0 bit 0) for
+         * fullscreen 3D cameras, restores both in after-hook, leaves offscreen RTs
+         * and 4:3 displays untouched. */
+        u32 cam = 0x00100000u, shadow_cam = 0x00100400u;
+        ps2_ctx ctx;
+        float pw = 640.0f, ph = 480.0f, spw = 256.0f, sph = 256.0f, got;
+        u32 pw_u, ph_u, spw_u, sph_u, cur;
+        memset(&ctx, 0, sizeof ctx);
+        memcpy(&pw_u, &pw, 4); memcpy(&ph_u, &ph, 4);
+        memcpy(&spw_u, &spw, 4); memcpy(&sph_u, &sph, 4);
+
+        /* fullscreen 512x448 camera */
+        ps2_w32(cam + 0x00u, pw_u);
+        ps2_w32(cam + 0x04u, ph_u);
+        ps2_w16(cam + 0x18u, 512u); ps2_w16(cam + 0x1Au, 448u);
+        ps2_w16(cam + 0x28u, 512u); ps2_w16(cam + 0x2Au, 448u);
+        ps2_w32(cam + 0x1A0u, 0u);
+
+        /* 16:9 widen + restore */
+        ctx.r[4].uw[0] = cam;
         ps2_vk_display_aspect = 16.0f / 9.0f;
         ps2_cfg.widescreen = 1;
-        ps2_settings_apply_game_patches();
-        w = ps2_r32(0x00440830u);
-        memcpy(&got, &w, 4);
-        CHECK(fabsf(got - want) < 0.01f, "16:9 scale %f, wanted %f", got, want);
-        CHECK(fabsf(ps2_ws_ky - 4.0f / 3.0f) < 0.001f, "vertical restore %f", ps2_ws_ky);
+        ps2_ws_cam_before(&ctx, NULL);
+        cur = ps2_r32(cam + 0x00u); memcpy(&got, &cur, 4);
+        CHECK(fabsf(got - 640.0f * (16.0f / 9.0f) / (4.0f / 3.0f)) < 0.05f,
+              "16:9 proj_w %f, wanted %.2f", got, 640.0f * (16.0f / 9.0f) / (4.0f / 3.0f));
+        CHECK((ps2_r32(cam + 0x1A0u) & 1u) == 1u, "recompute flag not set for 16:9");
+        CHECK(ps2_ws_world() == 1, "fullscreen 3D camera did not mark world active");
+        ps2_ws_cam_after(&ctx, NULL);
+        CHECK(ps2_r32(cam + 0x00u) == pw_u && ps2_r32(cam + 0x1A0u) == 0u,
+              "after-hook did not restore cam state");
+
+        /* 21:9 widen + restore */
         ps2_vk_display_aspect = 21.0f / 9.0f;
-        ps2_settings_apply_game_patches();
-        w = ps2_r32(0x00440830u);
-        memcpy(&got, &w, 4);
-        CHECK(fabsf(got - 571.26f * (4.0f / 3.0f) / (21.0f / 9.0f)) < 0.01f, "21:9 scale %f", got);
+        ps2_ws_cam_before(&ctx, NULL);
+        cur = ps2_r32(cam + 0x00u); memcpy(&got, &cur, 4);
+        CHECK(fabsf(got - 640.0f * (21.0f / 9.0f) / (4.0f / 3.0f)) < 0.05f,
+              "21:9 proj_w %f", got);
+        ps2_ws_cam_after(&ctx, NULL);
+        CHECK(ps2_r32(cam + 0x00u) == pw_u, "after-hook did not restore 21:9 proj_w");
+
+        /* widescreen off: proj_w stays stock, recompute flag still forced & restored */
         ps2_cfg.widescreen = 0;
-        ps2_settings_apply_game_patches();
-        CHECK(ps2_r32(0x00440830u) == 0x440ED0A3u, "patch not removed");
-        CHECK(ps2_ws_ky == 1.0f, "vertical restore not reset");
-        ps2_vk_display_aspect = 4.0f / 3.0f;
+        ps2_ws_cam_before(&ctx, NULL);
+        CHECK(ps2_r32(cam + 0x00u) == pw_u, "proj_w changed with widescreen off");
+        CHECK((ps2_r32(cam + 0x1A0u) & 1u) == 1u, "recompute flag not forced on toggle off");
+        ps2_ws_cam_after(&ctx, NULL);
+        CHECK(ps2_r32(cam + 0x1A0u) == 0u, "flags not restored after toggle off");
+
+        /* 4:3 display with widescreen on: untouched proj_w */
         ps2_cfg.widescreen = 1;
-        ps2_settings_apply_game_patches();
-        CHECK(ps2_r32(0x00440830u) == 0x440ED0A3u, "a 4:3 display changed the scale");
-        ps2_w32(0x00440830u, 0x12345678u);
+        ps2_vk_display_aspect = 4.0f / 3.0f;
+        ps2_ws_cam_before(&ctx, NULL);
+        CHECK(ps2_r32(cam + 0x00u) == pw_u, "4:3 display widened proj_w");
+        ps2_ws_cam_after(&ctx, NULL);
+
+        /* small offscreen shadow/RT camera (256x256): never modified */
+        ps2_w32(shadow_cam + 0x00u, spw_u);
+        ps2_w32(shadow_cam + 0x04u, sph_u);
+        ps2_w16(shadow_cam + 0x18u, 256u); ps2_w16(shadow_cam + 0x1Au, 256u);
+        ps2_w16(shadow_cam + 0x28u, 256u); ps2_w16(shadow_cam + 0x2Au, 256u);
+        ps2_w32(shadow_cam + 0x1A0u, 0u);
+        ctx.r[4].uw[0] = shadow_cam;
         ps2_vk_display_aspect = 16.0f / 9.0f;
-        ps2_settings_apply_game_patches();
-        CHECK(ps2_r32(0x00440830u) == 0x12345678u, "patch overwrote an unexpected value");
+        ps2_ws_cam_before(&ctx, NULL);
+        CHECK(ps2_r32(shadow_cam + 0x00u) == spw_u && ps2_r32(shadow_cam + 0x1A0u) == 0u,
+              "offscreen 256x256 camera was modified");
+        ps2_ws_cam_after(&ctx, NULL);
         ps2_cfg.widescreen = 0;
     }
 

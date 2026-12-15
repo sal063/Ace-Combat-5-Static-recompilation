@@ -9,6 +9,7 @@
 #include "ps2_hook.h"
 #include "ps2_modapi.h"
 #include "ps2_vfs.h"
+#include "ps2_embedded.h"
 #include "rn.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,6 +22,7 @@
 #include <SDL3/SDL.h>
 #ifdef _WIN32
 #include <windows.h>
+#include <commdlg.h>
 #endif
 
 extern const u32 ps2_image_base;
@@ -65,33 +67,49 @@ const u8 *ps2_gs_framebuffer(u32 *w, u32 *h, u32 *stride);
 
 static const char *image_path = "ps2_image.bin";
 
-static int load_image(const char *dir) {
+static int load_image(const char *dir, int explicit_dir) {
     char path[1152];
-    FILE *fp;
-    long n;
-    u8 *dst;
-    snprintf(path, sizeof(path), "%s%s%s", dir ? dir : "",
-             (dir && *dir) ? "/" : "", image_path);
-    fp = fopen(path, "rb");
-    if (!fp) {
-        fprintf(stderr, "cannot open memory image '%s'\n", path);
-        return -1;
+    FILE *fp = NULL;
+    u8 *dst = ps2_ram + (ps2_image_base & (PS2_RAM_SIZE - 1u));
+    if (dir && *dir) {
+        snprintf(path, sizeof(path), "%s/%s", dir, image_path);
+        fp = fopen(path, "rb");
+    } else if (!explicit_dir) {
+        fp = fopen(image_path, "rb");
     }
-    fseek(fp, 0, SEEK_END);
-    n = ftell(fp);
-    fseek(fp, 0, SEEK_SET);
-    if ((u32)n != ps2_image_size)
-        ps2_log("warning: image is %ld bytes, generator recorded %u",
-                n, ps2_image_size);
-    dst = ps2_ram + (ps2_image_base & (PS2_RAM_SIZE - 1u));
-    if (fread(dst, 1, (size_t)n, fp) != (size_t)n) {
+    if (fp) {
+        long n;
+        fseek(fp, 0, SEEK_END);
+        n = ftell(fp);
+        fseek(fp, 0, SEEK_SET);
+        if ((u32)n != ps2_image_size)
+            ps2_log("warning: image is %ld bytes, generator recorded %u",
+                    n, ps2_image_size);
+        if (n <= 0 || fread(dst, 1, (size_t)n, fp) != (size_t)n) {
+            fclose(fp);
+            fprintf(stderr, "short read on memory image\n");
+            return -1;
+        }
         fclose(fp);
-        fprintf(stderr, "short read on memory image\n");
-        return -1;
+        ps2_log("image: %ld bytes loaded at %08X", n, ps2_image_base);
+        return 0;
     }
-    fclose(fp);
-    ps2_log("image: %ld bytes loaded at %08X", n, ps2_image_base);
-    return 0;
+    if (!explicit_dir) {
+        size_t en = 0;
+        const u8 *eb = ps2_embedded_image(&en);
+        if (eb && en > 0) {
+            if (en != ps2_image_size)
+                ps2_log("warning: embedded image is %zu bytes, generator recorded %u",
+                        en, ps2_image_size);
+            memcpy(dst, eb, en);
+            ps2_log("image: %zu bytes loaded from embedded image at %08X",
+                    en, ps2_image_base);
+            return 0;
+        }
+    }
+    fprintf(stderr, "cannot open memory image '%s'\n",
+            (dir && *dir) ? path : image_path);
+    return -1;
 }
 
 static void dump_framebuffer(const char *path) {
@@ -214,11 +232,22 @@ static const char *discover_data_dir(char *buf, size_t cap) {
     return buf;
 }
 
+static int disc_path_exists(const char *path) {
+    char pac[1200];
+    if (!path || !*path) return 0;
+    if (file_is_iso9660(path)) return 1;
+    snprintf(pac, sizeof pac, "%s/BIN/DATA.PAC", path);
+    return file_exists(pac);
+}
+
 static const char *discover_disc(char *buf, size_t cap) {
     const char *env = getenv("PS2_DISC");
     char exe[1024], cand[1100];
     if (!env || !*env) env = getenv("AC5_DISC");
     if (env && *env) { snprintf(buf, cap, "%s", env); return buf; }
+    if (ps2_cfg.disc_path[0] && disc_path_exists(ps2_cfg.disc_path)
+        && copy_str(buf, cap, ps2_cfg.disc_path))
+        return buf;
     if (scan_dir_for_disc(".", buf, cap)) return buf;
     if (scan_dir_for_disc("..", buf, cap)) return buf;
     get_exe_dir(exe, sizeof exe);
@@ -231,6 +260,34 @@ static const char *discover_disc(char *buf, size_t cap) {
     }
     return NULL;
 }
+
+#ifdef _WIN32
+static int pick_disc_dialog(char *out, size_t cap) {
+    OPENFILENAMEA ofn;
+    char file[1024];
+    file[0] = 0;
+    memset(&ofn, 0, sizeof ofn);
+    ofn.lStructSize = sizeof ofn;
+    ofn.lpstrTitle = "Select Ace Combat 5 (USA, SLUS-20851) Disc Image";
+    ofn.lpstrFilter = "PS2 Disc Images (*.iso)\0*.iso\0All Files (*.*)\0*.*\0";
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = (DWORD)sizeof(file);
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameA(&ofn)) return 0;
+    return copy_str(out, cap, file);
+}
+
+static void hide_explorer_console(void) {
+    DWORD pids[2];
+    HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (getenv("PS2_KEEP_CONSOLE")) return;
+    if (GetConsoleProcessList(pids, 2) == 1
+        && hOut && GetFileType(hOut) == FILE_TYPE_CHAR) {
+        HWND cw = GetConsoleWindow();
+        if (cw) ShowWindow(cw, SW_HIDE);
+    }
+}
+#endif
 
 static void show_startup_error(int interactive, const char *title, const char *msg) {
     fprintf(stderr, "%s: %s\n", title, msg);
@@ -555,7 +612,9 @@ static LONG WINAPI ps2_crash_filter(EXCEPTION_POINTERS *ep) {
 static int ps2_game_main(int argc, char **argv) {
     ps2_settings_defaults(&ps2_cfg);
     const char *dir = NULL;
+    int explicit_dir = 0;
     const char *disc = NULL;
+    int disc_from_drop = 0, disc_picked = 0, disc_auto_found = 0;
     char dir_auto[1024], disc_auto[1024];
     int want_video = 1, want_profile = 0, want_selftest = 0, want_vif_test = 0, want_vu_test = 0;
     int want_gs_test = 0, want_spu2_test = 0, want_hle_test = 0;
@@ -575,7 +634,7 @@ static int ps2_game_main(int argc, char **argv) {
 #endif
 
     for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--data") && i + 1 < argc) dir = argv[++i];
+        if (!strcmp(argv[i], "--data") && i + 1 < argc) { dir = argv[++i]; explicit_dir = 1; }
         else if (!strcmp(argv[i], "--dump-state") && i + 1 < argc)
             ps2_state_dump_arm(argv[++i]);
         else if (!strcmp(argv[i], "--frames") && i + 1 < argc)
@@ -654,13 +713,38 @@ static int ps2_game_main(int argc, char **argv) {
         }
         else if (argv[i][0] != '-' && !disc) {
             disc = argv[i];
+            disc_from_drop = 1;
         }
     }
-    if (!dir) dir = discover_data_dir(dir_auto, sizeof dir_auto);
-    if (!disc && !want_gs_test && !want_vif_test && !want_vu_test && !want_hle_test
-        && !want_spu2_test && !ipu_test_file) {
-        disc = discover_disc(disc_auto, sizeof disc_auto);
-        if (disc) ps2_log("disc: auto-detected '%s'", disc);
+    {
+        int is_unit_test = want_gs_test || want_vif_test || want_vu_test
+                        || want_hle_test || want_spu2_test || (ipu_test_file != NULL);
+        int interactive = want_video && !want_hidden && !want_selftest && !is_unit_test;
+#ifdef _WIN32
+        if (interactive && !ps2_verbose && !want_profile && !have_stop_scene
+            && !max_vblanks && !cap_path)
+            hide_explorer_console();
+#endif
+        if (!is_unit_test) ps2_settings_load();
+        if (!dir) dir = discover_data_dir(dir_auto, sizeof dir_auto);
+        if (!disc && !is_unit_test) {
+            disc = discover_disc(disc_auto, sizeof disc_auto);
+            if (disc) {
+                disc_auto_found = 1;
+                ps2_log("disc: auto-detected '%s'", disc);
+            }
+#ifdef _WIN32
+            else if (interactive) {
+                if (pick_disc_dialog(disc_auto, sizeof disc_auto)) {
+                    disc = disc_auto;
+                    disc_picked = 1;
+                    ps2_log("disc: selected '%s'", disc);
+                } else {
+                    return 0;
+                }
+            }
+#endif
+        }
     }
 
     {   const char *w = getenv("PS2_WATCH_MEM");
@@ -763,10 +847,11 @@ static int ps2_game_main(int argc, char **argv) {
         extern void ps2_hook_selftest_attach(void);
         ps2_hook_selftest_attach();
     }
-    if (ps2_hook_before(0x0015CCB8u, ps2_ws_cam_hook, NULL, 0, "widescreen view") < 0)
-        ps2_log("settings: widescreen view cannot hook the camera builder; "
+    if (ps2_hook_before(0x003207F8u, ps2_ws_cam_before, NULL, 0, "widescreen view") < 0
+        || ps2_hook_after(0x003207F8u, ps2_ws_cam_after, NULL, 0, "widescreen view") < 0)
+        ps2_log("settings: widescreen view cannot hook the camera matrix builder; "
                 "the 3D picture will not be widened");
-    if (load_image(dir) != 0) {
+    if (load_image(dir, explicit_dir) != 0) {
         char msg[1536];
         snprintf(msg, sizeof msg,
                  "Could not find ps2_image.bin (looked in '%s').\n\n"
@@ -783,7 +868,7 @@ static int ps2_game_main(int argc, char **argv) {
             snprintf(msg, sizeof msg,
                      "No Ace Combat 5 (USA, SLUS-20851) disc image was found.\n\n"
                      "Place your NTSC-U .iso next to ac5.exe, drag and drop the .iso "
-                     "onto ac5.exe or play.bat, or launch with:\n"
+                     "onto ac5.exe, or launch with:\n"
                      "  ac5.exe --disc \"path\\to\\Ace Combat 5.iso\"");
         } else {
             snprintf(msg, sizeof msg,
@@ -795,6 +880,14 @@ static int ps2_game_main(int argc, char **argv) {
         if (want_video && !want_hidden && !want_selftest) {
             show_startup_error(1, "Ace Combat 5 - Disc Not Found", msg);
             return 1;
+        }
+    } else if (want_video && !want_hidden && !want_selftest
+               && (disc_picked || disc_from_drop
+                   || (disc_auto_found && !ps2_cfg.disc_path[0]
+                       && !getenv("PS2_DISC") && !getenv("AC5_DISC")))) {
+        if (strcmp(ps2_cfg.disc_path, disc) != 0) {
+            snprintf(ps2_cfg.disc_path, sizeof ps2_cfg.disc_path, "%s", disc);
+            ps2_settings_save();
         }
     }
     ps2_mod_start();
@@ -812,7 +905,6 @@ static int ps2_game_main(int argc, char **argv) {
         bad += nufile_selftest("\\SYSTEM.CNF;1");
         return bad ? 1 : 0;
     }
-    ps2_settings_load();
     ps2_video_hidden(want_hidden);
     if (want_video && ps2_video_init("Ace Combat 5 - The Unsung War", 640, 448) != 0) {
         ps2_log("warning: no video output; running headless");

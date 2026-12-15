@@ -6,6 +6,7 @@
 #include <string.h>
 #include <time.h>
 #include <errno.h>
+#include <SDL3/SDL.h>
 #ifdef _WIN32
 #include <windows.h>
 #include <io.h>
@@ -89,7 +90,25 @@ static int load_card(int port) {
     mc_card *c=&cards[port];
     if(c->loaded) return c->failed?-5:0;
     c->loaded=1; strcpy(c->cwd,"/");
-    const char *root=getenv("PS2_SAVE_DIR"); if(!root||!*root) root="saves";
+    char default_root[900];
+    const char *root=getenv("PS2_SAVE_DIR");
+    if(!root||!*root) {
+        FILE *ex0=fopen("saves/card0.ps2mc","rb"), *ex1=fopen("saves/card1.ps2mc","rb");
+        if(ex0) fclose(ex0);
+        if(ex1) fclose(ex1);
+        if(ex0 || ex1) {
+            root="saves";
+        } else {
+            const char *bp=SDL_GetBasePath();
+            if(bp && *bp) {
+                size_t n=(size_t)snprintf(default_root,sizeof default_root,"%ssaves",bp);
+                if(n<sizeof default_root) root=default_root;
+                else root="saves";
+            } else {
+                root="saves";
+            }
+        }
+    }
     if(strlen(root)>900) { c->failed=1; return -5; }
     ps2_mkdir_p(root);
     snprintf(c->file,sizeof c->file,"%s/card%d.ps2mc",root,port);

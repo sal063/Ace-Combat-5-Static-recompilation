@@ -16,7 +16,7 @@ void main() {
     ivec2 p0 = clamp(ivec2(floor(pc.box.xy)), ivec2(0), size);
     ivec2 p1 = clamp(ivec2(floor(pc.box.zw + 0.5)), ivec2(0), size);
     ivec2 n = max(p1 - p0, ivec2(0));
-    int nx = min(n.x, 64), ny = min(n.y, 64);
+    int nx = min(n.x, 16), ny = min(n.y, 16);
     float sum = 0.0;
     for (int j = 0; j < ny; j++) {
         for (int i = 0; i < nx; i++) {

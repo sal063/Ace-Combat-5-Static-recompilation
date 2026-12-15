@@ -472,10 +472,10 @@ void widescreen_control() {
         if (ws && ps2_cfg.aspect == PS2_ASPECT_4_3) ps2_cfg.aspect = PS2_ASPECT_AUTO;
         changed(0);
     }
-    help("Widens the 3D view to the shape of the picture (16:9, 16:10, ultrawide...) instead "
-         "of stretching the 4:3 image: the game's camera shows the extra width, and the "
-         "renderer keeps the vertical view as it was. With the centred HUD, menus and movies "
-         "stay 4:3. Use Auto aspect with it.");
+    help("Widens the 3D camera horizontally (native Hor+) to match the picture's aspect ratio "
+         "(16:9, 16:10, ultrawide...) without stretching or distorting vertical FOV. Works across "
+         "1st-person, cockpit, 3rd-person, hangar, and cutscenes. With the centred HUD, movies "
+         "and 2D screens stay 4:3. Use Auto aspect with it.");
     if (ws) {
         static const char *const HUD_LAYOUTS[] = { "Stretched with the picture",
                                                    "4:3 in the centre" };

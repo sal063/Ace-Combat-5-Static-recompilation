@@ -370,7 +370,7 @@ static void log_summary(const char *source) {
 }
 
 void ps2_settings_load(void) {
-    char line[512], section[64] = "";
+    char line[1200], section[64] = "";
     FILE *f;
     ps2_settings_defaults(&ps2_cfg);
     if (cfg_file_disabled) return;
@@ -381,10 +381,13 @@ void ps2_settings_load(void) {
     }
     while (fgets(line, sizeof line, f)) {
         char *p, *eq, *key, *val, *c;
-        c = strpbrk(line, ";#");
-        if (c) *c = 0;
+        if (strcmp(section, "paths") != 0) {
+            c = strpbrk(line, ";#");
+            if (c) *c = 0;
+        }
         p = trim(line);
         if (!*p) continue;
+        if (*p == ';' || *p == '#') continue;
         if (*p == '[') {
             char *e = strchr(p, ']');
             if (e) { *e = 0; snprintf(section, sizeof section, "%s", p + 1); }
@@ -395,6 +398,11 @@ void ps2_settings_load(void) {
         *eq = 0;
         key = trim(p);
         val = trim(eq + 1);
+        if (!strcmp(section, "paths")) {
+            if (!strcmp(key, "disc"))
+                snprintf(ps2_cfg.disc_path, sizeof ps2_cfg.disc_path, "%s", val);
+            continue;
+        }
         if (!strcmp(section, "keyboard") || !strcmp(section, "controller")) {
             int act, a = 0, b = 0, *slot;
             for (act = 0; act < PS2_ACT_COUNT; act++)
@@ -474,6 +482,9 @@ void ps2_settings_save(void) {
         fprintf(f, "%-26s = %3d %3d    ; %s, %s\n", act_keys[a], ps2_cfg.pad[a][0],
                 ps2_cfg.pad[a][1], ps2_padbind_name(ps2_cfg.pad[a][0]),
                 ps2_padbind_name(ps2_cfg.pad[a][1]));
+    if (ps2_cfg.disc_path[0]) {
+        fprintf(f, "\n[paths]\n%-26s = %s\n", "disc", ps2_cfg.disc_path);
+    }
     if (fclose(f) != 0) { ps2_log("settings: write to %s failed", tmp); return; }
     remove(path);
     if (rename(tmp, path) != 0) ps2_log("settings: cannot replace %s", path);
@@ -488,94 +499,138 @@ void ps2_settings_touch(int dirty) {
 
 int ps2_settings_take_dirty(void) { return atomic_exchange(&cfg_dirty, 0); }
 
-/* Widescreen.  The mission camera takes one projection scale, a float at
- * 0x440830 (571.26 in the shipped game) that sets the x and the y zoom
- * together.  Scaling it by (4:3 / display aspect) shows the extra width the wide
- * picture has room for; the renderer then stretches the 3D layer vertically by
- * ps2_ws_ky = 1 / that factor, which restores the original vertical field of view
- * and leaves the world undistorted. */
-#define WS_ADDR   0x00440830u
-#define WS_STOCK  0x440ED0A3u
+/* Native Hor+ widescreen via AC5's central camera builder (func_003207F8).
+ *
+ * Every 3D camera in the game (1st-person HUD, cockpit, 3rd-person chase,
+ * replays, hangar, briefings, and in-engine cutscenes) computes its screen
+ * projection matrix (+0x90), frustum clip matrix (+0xD0), WorldToScreen
+ * (+0x110), WorldToClip (+0x150), and pixel-aspect scales sx/sy (+0x198/+0x19C)
+ * inside func_003207F8.
+ *
+ * For fullscreen 3D cameras, widening cam[+0x00] (logical projection width) by
+ * (display_aspect / (4/3)) and forcing bit 0 of cam[+0x1A0] (recompute sx/sy)
+ * widens horizontal FOV and frustum clipping cleanly while keeping vertical FOV
+ * untouched. All meshes, particles, clouds, sky, shadows, pitch ladder, and
+ * world-anchored HUD markers derive from the same camera matrices and stay
+ * aligned. The after-hook restores cam[+0x00] and cam[+0x1A0] so guest state
+ * never accumulates or drifts, and offscreen/shadow cameras are left untouched. */
+#define WS_STACK_MAX 16
 
-float ps2_ws_ky = 1.0f;
+typedef struct {
+    u32 cam;
+    u32 orig_pw;
+    u32 orig_flags;
+    u8  modified;
+} ws_cam_save;
+
+static __thread ws_cam_save ws_stack[WS_STACK_MAX];
+static __thread int ws_sp;
+
 extern u32 ps2_gs_frame_count;
-static u32 ws_last = WS_STOCK;
-static volatile u32 ws_cam_stamp = 0;
-static volatile int ws_cam_seen;
+static atomic_uint ws_3d_frame;
+static atomic_int  ws_3d_seen;
 
-/* The mission camera builder (0015CCB8) takes the patched scale unless the
- * game has bit 3 of its view flags set.  Each call stamps the frame, so the
- * renderer knows when a picture was built with the narrowed projection and
- * when it is a menu, a movie or another screen that must stay 4:3. */
-int ps2_ws_cam_hook(ps2_ctx *ctx, void *user) {
-    u32 base = 0x000A0000u + ctx->r[4].uw[0];
+int ps2_ws_cam_before(ps2_ctx *ctx, void *user) {
+    ws_cam_save save = { 0, 0, 0, 0 };
+    u32 cam;
     (void)user;
-    if ((ps2_r32(base - 0x3F64u) & 8u) == 0u) {
-        ws_cam_stamp = ps2_gs_frame_count;
-        ws_cam_seen = 1;
+    if (!ctx || !ps2_ram) goto push;
+    cam = ctx->r[4].uw[0];
+    if (cam < 0x00010000u || cam + 0x1B0u > PS2_RAM_SIZE) goto push;
+    {
+        u32 pw_u = ps2_r32(cam + 0x00u);
+        u32 ph_u = ps2_r32(cam + 0x04u);
+        float pw, ph;
+        s16 vp_w = (s16)ps2_r16(cam + 0x18u);
+        s16 vp_h = (s16)ps2_r16(cam + 0x1Au);
+        s16 sw   = (s16)ps2_r16(cam + 0x28u);
+        s16 sh   = (s16)ps2_r16(cam + 0x2Au);
+        u32 flags = ps2_r32(cam + 0x1A0u);
+        int fullscreen;
+        memcpy(&pw, &pw_u, 4);
+        memcpy(&ph, &ph_u, 4);
+        fullscreen = sw >= 512 && vp_w >= 512 && sh >= 200 && vp_h >= 200
+                  && isfinite(pw) && isfinite(ph) && pw > 1.0f && ph > 1.0f;
+        {
+            static int log_on = -1;
+            static struct { u32 cam; s16 sw, sh, vpw, vph; u32 pw, ph, focal; } seen[32];
+            static int nseen;
+            if (log_on < 0) {
+                const char *e = getenv("PS2_WS_LOG");
+                log_on = (e && *e && *e != '0') ? 1 : 0;
+            }
+            if (log_on && nseen < 32) {
+                u32 focal_u = ps2_r32(cam + 0x08u);
+                int dup = 0;
+                for (int i = 0; i < nseen; i++)
+                    if (seen[i].cam == cam && seen[i].sw == sw && seen[i].sh == sh
+                        && seen[i].vpw == vp_w && seen[i].vph == vp_h
+                        && seen[i].pw == pw_u && seen[i].ph == ph_u
+                        && seen[i].focal == focal_u) { dup = 1; break; }
+                if (!dup) {
+                    float focal;
+                    memcpy(&focal, &focal_u, 4);
+                    seen[nseen].cam = cam; seen[nseen].sw = sw; seen[nseen].sh = sh;
+                    seen[nseen].vpw = vp_w; seen[nseen].vph = vp_h;
+                    seen[nseen].pw = pw_u; seen[nseen].ph = ph_u; seen[nseen].focal = focal_u;
+                    nseen++;
+                    ps2_log("ws-cam: cam=%08X scr=%dx%d vp=%dx%d proj=%.2fx%.2f focal=%.2f flags=%X fs=%d",
+                            cam, (int)sw, (int)sh, (int)vp_w, (int)vp_h,
+                            (double)pw, (double)ph, (double)focal, flags, fullscreen);
+                }
+            }
+        }
+        if (!fullscreen) goto push;
+        atomic_store_explicit(&ws_3d_frame, ps2_gs_frame_count, memory_order_relaxed);
+        atomic_store_explicit(&ws_3d_seen, 1, memory_order_release);
+        save.cam = cam;
+        save.orig_pw = pw_u;
+        save.orig_flags = flags;
+        save.modified = 1;
+        /* Always force bit 0 so sx/sy (+0x198/+0x19C) track live toggles and resizes. */
+        ps2_w32(cam + 0x1A0u, flags | 1u);
+        if (ps2_cfg.widescreen && ps2_vk_display_aspect > 4.0f / 3.0f + 0.01f) {
+            float aspect = ps2_vk_display_aspect > 3.6f ? 3.6f : ps2_vk_display_aspect;
+            float new_pw = pw * (aspect / (4.0f / 3.0f));
+            u32 new_pw_u;
+            memcpy(&new_pw_u, &new_pw, 4);
+            ps2_w32(cam + 0x00u, new_pw_u);
+        }
+    }
+push:
+    if (ws_sp < WS_STACK_MAX) ws_stack[ws_sp] = save;
+    ws_sp++;
+    return 0;
+}
+
+int ps2_ws_cam_after(ps2_ctx *ctx, void *user) {
+    (void)ctx;
+    (void)user;
+    if (ws_sp <= 0) return 0;
+    ws_sp--;
+    if (ws_sp < WS_STACK_MAX && ws_stack[ws_sp].modified && ps2_ram) {
+        u32 cam = ws_stack[ws_sp].cam;
+        ps2_w32(cam + 0x00u, ws_stack[ws_sp].orig_pw);
+        ps2_w32(cam + 0x1A0u, ws_stack[ws_sp].orig_flags);
     }
     return 0;
 }
 
-/* 1 while the picture being built uses the widescreen projection */
+/* 1 while a fullscreen 3D camera has built a frame recently */
 int ps2_ws_world(void) {
-    return ws_cam_seen && (u32)(ps2_gs_frame_count - ws_cam_stamp) <= 30u;
+    if (!atomic_load_explicit(&ws_3d_seen, memory_order_acquire)) return 0;
+    return (u32)(ps2_gs_frame_count - atomic_load_explicit(&ws_3d_frame, memory_order_relaxed)) <= 4u;
 }
 
 void ps2_settings_apply_game_patches(void) {
     static int logged = -1;
-    float k = 1.0f;
-    if (!ps2_ram) return;
-    {   /* debugging aids: PS2_WS_SCAN=<frame> lists every copy of the mission's
-         * projection scale in RAM; PS2_WS_POKE="addr:hexword ..." pokes words */
-        static long scan_at = -2;
-        static const char *poke;
-        if (scan_at == -2) {
-            const char *e = getenv("PS2_WS_SCAN");
-            scan_at = e ? atol(e) : -1;
-            poke = getenv("PS2_WS_POKE");
-        }
-        if (scan_at >= 0 && ps2_gs_frame_count == (u32)scan_at) {
-            for (u32 a = 0; a + 4u <= PS2_RAM_SIZE; a += 4u)
-                if (ps2_r32(a) == WS_STOCK)
-                    ps2_log("settings: scale copy at %08X (+10C %08X, +110 %08X, +114 %08X)",
-                            a, ps2_r32(a), ps2_r32(a + 4u), ps2_r32(a + 8u));
-            scan_at = -1;
-        }
-        if (poke && *poke) {
-            const char *p = poke;
-            while (*p) {
-                char *end;
-                unsigned long a = strtoul(p, &end, 16);
-                if (end == p || *end != ':') break;
-                p = end + 1;
-                unsigned long w = strtoul(p, &end, 16);
-                ps2_w32((u32)a, (u32)w);
-                p = *end ? end + 1 : end;
-            }
-        }
-    }
-    if (ps2_cfg.widescreen && ps2_vk_display_aspect > 4.0f / 3.0f + 0.01f) {
-        k = (4.0f / 3.0f) / ps2_vk_display_aspect;
-        if (k < 0.4f) k = 0.4f;
-    }
-    {   u32 cur = ps2_r32(WS_ADDR), want = WS_STOCK;
-        float stock;
-        memcpy(&stock, &want, 4);
-        stock *= k;
-        memcpy(&want, &stock, 4);
-        /* only ever overwrite the stock value or our own last write, so a mod
-         * or another patch that changes the word is left alone */
-        if (cur == WS_STOCK || cur == ws_last) {
-            if (cur != want) ps2_w32(WS_ADDR, want);
-            ws_last = want;
-        }
-    }
-    ps2_ws_ky = 1.0f / k;
-    if (logged != (k < 1.0f)) {
-        logged = (k < 1.0f);
-        ps2_log("settings: widescreen view %s (3D zoom x%.3f, vertical restore x%.3f)",
-                logged ? "on" : "off", k, ps2_ws_ky);
+    int active = ps2_cfg.widescreen && ps2_vk_display_aspect > 4.0f / 3.0f + 0.01f;
+    if (logged != active) {
+        float aspect = ps2_vk_display_aspect > 3.6f ? 3.6f : ps2_vk_display_aspect;
+        logged = active;
+        ps2_log("settings: widescreen view %s (native Hor+, aspect %.3f, horiz x%.3f)",
+                active ? "on" : "off", (double)aspect,
+                active ? (double)(aspect / (4.0f / 3.0f)) : 1.0);
     }
 }
 

@@ -33,7 +33,9 @@ vec3 filtered(vec2 uv, vec2 dtex) {
 }
 
 vec3 downsample(vec2 uv, vec2 dtex, vec2 one) {
-    ivec2 n = ivec2(clamp(ceil(dtex - 0.01), vec2(1.0), vec2(4.0)));
+    /* Hardware linear sampling already covers 2x2 source texels per tap. */
+    ivec2 n = ivec2(clamp(ceil(dtex * 0.5 - 0.01), vec2(1.0), vec2(4.0)));
+    if (n.x == 1 && n.y == 1) return tap(uv);
     vec2 step = dtex / vec2(n) * one;
     vec2 first = uv - 0.5 * dtex * one + 0.5 * step;
     vec3 sum = vec3(0.0);

@@ -17,10 +17,10 @@ There's no game code or assets in this repo. You bring your own copy of the game
 If you downloaded a prebuilt release instead of compiling from source, you do **not** need MSYS2, CMake, Ninja, Python, or the Vulkan SDK:
 
 1. Obtain your own copy of **Ace Combat 5: The Unsung War (USA, `SLUS-20851`)** as a `.iso` (or extracted disc folder).
-2. Place the `.iso` in the same folder as `ac5.exe` (or drag and drop the `.iso` onto `play.bat` or `ac5.exe`).
-3. Double-click `ac5.exe` (or `play.bat`) to play. Press **F4** (or **Select + Start** on a controller) at any time to open the settings menu.
+2. Double-click `ac5.exe` to play (or place your `.iso` next to `ac5.exe`, or drag and drop the `.iso` onto `ac5.exe`). If no disc is found nearby, `ac5.exe` opens a file picker to select your `.iso` and remembers it in `ac5_settings.ini`.
+3. Press **F4** (or **Select + Start** on a controller) at any time to open the settings menu.
 
-`ac5.exe` automatically finds `ps2_image.bin` and your `.iso` in its folder (or you can pass `--disc "path\to\game.iso"`). Allow ~20 seconds on the initial black screen while the game boots.
+`ac5.exe` is completely self-contained on Windows (SDL3, winpthread, compiled shaders, and `ps2_image.bin` are built into the executable — no `.bat` launcher, external DLLs, or `shaders/` folder required). Allow ~20 seconds on the initial black screen while the game boots.
 
 ## Building from Source
 
@@ -115,7 +115,7 @@ cmake -S . -B build/gcc -G Ninja -DCMAKE_BUILD_TYPE=Release `
 cmake --build build/gcc
 ```
 
-The shaders get compiled into a `shaders` folder right next to `ac5.exe`, and that's where the game looks for them. If you ever move the exe somewhere else, take that folder with it.
+The shaders are compiled into `build/gcc/shaders/` and also embedded directly into `ac5.exe` and `gsreplay.exe` alongside `ps2_image.bin`, so `ac5.exe` can be moved and double-clicked on its own from any folder (external `shaders/` or `--data` overrides still work when present).
 
 Give it some time. Every generated file is basically one gigantic function and GCC takes its time with them. It takes me 3 to 5 minutes on a 12-thread CPU. There shouldn't be any warnings.
 
@@ -127,23 +127,21 @@ When it's done you'll have:
 
 ## Step 5: play
 
-Still in the repo root:
+Simply double-click `build\gcc\ac5.exe` directly from Explorer (no `.bat` file, external DLLs, or extra folders required — SDL3 and winpthread are statically linked, and shaders + `ps2_image.bin` are embedded inside `ac5.exe`). If your `.iso` isn't next to `ac5.exe` or in a parent folder, `ac5.exe` prompts you to pick it once and remembers the path in `ac5_settings.ini`. You can also launch from a terminal with explicit paths:
 
 ```powershell
-.\build\gcc\ac5.exe --data generated --disc "C:\path\to\Ace Combat 5 - The Unsung War (USA) (En,Ja).iso" --watchdog 0
+.\build\gcc\ac5.exe --disc "C:\path\to\Ace Combat 5 - The Unsung War (USA) (En,Ja).iso"
 ```
 
-- `--data` is the folder that has `ps2_image.bin` in it, so `generated`.
-- `--disc` takes the ISO or a folder with the extracted disc.
-- `--watchdog 0` switches the watchdog off. Normally the runtime gives up if the game hasn't delivered a frame in 10 seconds. That's useful when something's hung during debugging, not so much when you're playing.
+- `--data` is optional (overrides the embedded `ps2_image.bin` with an external folder).
+- `--disc` takes the ISO or a folder with the extracted disc (or drag-and-drop an `.iso` onto `ac5.exe`).
+- `--watchdog N` gives up if the game hasn't delivered a frame in N seconds (`0` = disabled, default).
 
-The window stays black for about 20 seconds before the first picture. That's normal, give it a moment. The log goes to stderr. In PowerShell 7 you can save it by sticking `2> ac5_log.txt` on the end. The older Windows PowerShell 5.1 mangles stderr when you redirect it like that, so if that's what you have, run the same command from `cmd` instead. `--verbose` makes it log a lot more (and it really is a lot).
-
-If you start `ac5.exe` from anywhere other than that terminal (double-clicking it in Explorer, say), Windows won't be able to find the SDL3 and pthread DLLs. Copy `SDL3.dll` and `libwinpthread-1.dll` from `C:\msys64\ucrt64\bin` into `build\gcc`, next to `ac5.exe`, and it'll start from anywhere. `vulkan-1.dll` already comes with your graphics driver. Keep in mind it still needs `--data` and `--disc`, so a shortcut with those arguments filled in is the easiest way to launch it outside a terminal.
+The window stays black for about 20 seconds before the first picture. That's normal, give it a moment. When launched from a terminal, logs go to stderr (when double-clicked from Explorer, the empty console window hides automatically; set `PS2_KEEP_CONSOLE=1` to keep it visible).
 
 Where your stuff goes:
 
-- Saves are written to a `saves` folder inside whatever folder you started the game from. The memory card files get created the first time the game touches them. Set `PS2_SAVE_DIR` if you want them somewhere else. These are this runtime's own format, not PCSX2 memory cards. To bring a PCSX2 save over, run `python tools/import_pcsx2_save.py path\to\Mcd001.ps2 saves\card0.ps2mc`. It backs up the old card first.
+- Saves are written to a `saves` folder next to `ac5.exe` (or an existing `./saves` folder in the working directory; set `PS2_SAVE_DIR` to override). The memory card files get created the first time the game touches them. These are this runtime's own format, not PCSX2 memory cards. To bring a PCSX2 save over, run `python tools/import_pcsx2_save.py path\to\Mcd001.ps2 saves\card0.ps2mc`. It backs up the old card first.
 - Settings are saved to `ac5_settings.ini` next to `ac5.exe`.
 - Compiled graphics pipelines are cached in `ac5_pipelines.cache` and `ac5_pipelines.keys` next to `ac5.exe`, so a state that was compiled once doesn't cause a stutter the next time it shows up. Deleting them is harmless, they just get rebuilt.
 
