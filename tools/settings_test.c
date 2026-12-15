@@ -105,6 +105,7 @@ int main(void) {
         a.pad[PS2_ACT_R2][1] = PS2_PADBIND_BUTTON(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
         a.deadzone = 0.15f; a.axis_scale = 1.4f; a.button_deadzone = 0.2f;
         a.invert[0] = 2; a.invert[1] = 3; a.diagonal = 0;
+        a.square_latch = 1;
         a.key[PS2_ACT_L1][1] = PS2_KEY_MOUSE + PS2_MOUSE_WHEEL_UP;
         a.mouse_look[0] = SDL_SCANCODE_LALT; a.mouse_look[1] = PS2_KEY_MOUSE + SDL_BUTTON_MIDDLE;
         a.mouse_enabled = 1; a.mouse_roll = 0; a.mouse_invert_y = 1; a.mouse_sens = 2.5f;
@@ -130,6 +131,7 @@ int main(void) {
         CHECK(feq(b->deadzone, 0.15f) && feq(b->axis_scale, 1.4f) && feq(b->button_deadzone, 0.2f)
               && b->invert[0] == 2 && b->invert[1] == 3 && b->diagonal == 0,
               "analog fields did not round-trip");
+        CHECK(b->square_latch == 1, "the Square latch did not round-trip");
         CHECK(b->mouse_enabled == 1 && b->mouse_roll == 0 && b->mouse_invert_y == 1 && feq(b->mouse_sens, 2.5f)
               && feq(b->mouse_look_sens, 0.5f) && !memcmp(b->mouse_look, a.mouse_look, sizeof a.mouse_look),
               "mouse fields did not round-trip");
