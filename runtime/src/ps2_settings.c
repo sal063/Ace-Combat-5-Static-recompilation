@@ -61,27 +61,41 @@ const char *ps2_key_name(int scancode) {
     return n && *n ? n : "Unknown key";
 }
 
-const char *ps2_padbind_name(int code) {
+const char *ps2_padbind_name_ex(int code, int is_gamepad) {
     static char buf[4][48];
     static unsigned next;
     char *out = buf[next++ % 4];
-    if (code <= 0) return "-";
+    if (code <= 0 || code > PS2_PADBIND_MAX) return "-";
+    if (code & PS2_PADBIND_HAT) {
+        static const char *const dirs[4] = { "Up", "Right", "Down", "Left" };
+        int hat = (code & 0xFF) >> 2, dir = code & 3;
+        snprintf(out, 48, "Hat %d %s", hat + 1, dirs[dir]);
+        return out;
+    }
     if (code & PS2_PADBIND_AXIS) {
         int axis = (code & 0xFF) >> 1, pos = code & 1;
-        switch (axis) {
-        case SDL_GAMEPAD_AXIS_LEFTX:  return pos ? "Left stick Right" : "Left stick Left";
-        case SDL_GAMEPAD_AXIS_LEFTY:  return pos ? "Left stick Down" : "Left stick Up";
-        case SDL_GAMEPAD_AXIS_RIGHTX: return pos ? "Right stick Right" : "Right stick Left";
-        case SDL_GAMEPAD_AXIS_RIGHTY: return pos ? "Right stick Down" : "Right stick Up";
-        case SDL_GAMEPAD_AXIS_LEFT_TRIGGER:  return "Left trigger";
-        case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER: return "Right trigger";
-        default: snprintf(out, 48, "Axis %d%c", axis, pos ? '+' : '-'); return out;
+        if (is_gamepad) {
+            switch (axis) {
+            case SDL_GAMEPAD_AXIS_LEFTX:  return pos ? "Left stick Right" : "Left stick Left";
+            case SDL_GAMEPAD_AXIS_LEFTY:  return pos ? "Left stick Down" : "Left stick Up";
+            case SDL_GAMEPAD_AXIS_RIGHTX: return pos ? "Right stick Right" : "Right stick Left";
+            case SDL_GAMEPAD_AXIS_RIGHTY: return pos ? "Right stick Down" : "Right stick Up";
+            case SDL_GAMEPAD_AXIS_LEFT_TRIGGER:  return "Left trigger";
+            case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER: return "Right trigger";
+            default: break;
+            }
         }
+        snprintf(out, 48, "Axis %d%c", axis + 1, pos ? '+' : '-');
+        return out;
     }
-    if (code - 1 < (int)(sizeof pad_button_names / sizeof pad_button_names[0]))
+    if (is_gamepad && code - 1 < (int)(sizeof pad_button_names / sizeof pad_button_names[0]))
         return pad_button_names[code - 1];
-    snprintf(out, 48, "Button %d", code - 1);
+    snprintf(out, 48, "Button %d", code);
     return out;
+}
+
+const char *ps2_padbind_name(int code) {
+    return ps2_padbind_name_ex(code, 1);
 }
 
 void ps2_settings_default_bindings(ps2_settings *s, int keyboard, int pad) {
@@ -247,7 +261,7 @@ static void sanitize(ps2_settings *s) {
     for (int a = 0; a < PS2_ACT_COUNT; a++)
         for (int k = 0; k < PS2_BIND_SLOTS; k++) {
             if (s->key[a][k] < 0 || s->key[a][k] >= PS2_KEY_CODES) s->key[a][k] = 0;
-            if (s->pad[a][k] < 0 || s->pad[a][k] > 0x1FF) s->pad[a][k] = 0;
+            if (s->pad[a][k] < 0 || s->pad[a][k] > PS2_PADBIND_MAX) s->pad[a][k] = 0;
         }
     for (int k = 0; k < PS2_BIND_SLOTS; k++)
         if (s->mouse_look[k] < 0 || s->mouse_look[k] >= PS2_KEY_CODES) s->mouse_look[k] = 0;
@@ -455,7 +469,7 @@ void ps2_settings_save(void) {
     fprintf(f, "%-26s = %3d %3d    ; %s, %s (held: the mouse steers the right stick)\n",
             "mouse_look", ps2_cfg.mouse_look[0], ps2_cfg.mouse_look[1],
             ps2_key_name(ps2_cfg.mouse_look[0]), ps2_key_name(ps2_cfg.mouse_look[1]));
-    fprintf(f, "\n[controller]\n; action = primary secondary: 1 + SDL button, or 256 | axis << 1 | positive\n");
+    fprintf(f, "\n[controller]\n; action = primary secondary: 1 + SDL button, 256 | axis << 1 | positive, or 512 | hat << 2 | dir\n");
     for (int a = 0; a < PS2_ACT_COUNT; a++)
         fprintf(f, "%-26s = %3d %3d    ; %s, %s\n", act_keys[a], ps2_cfg.pad[a][0],
                 ps2_cfg.pad[a][1], ps2_padbind_name(ps2_cfg.pad[a][0]),

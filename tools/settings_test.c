@@ -105,6 +105,14 @@ int main(void) {
         a.present_mode = PS2_PRESENT_IMMEDIATE; a.fps_limit = 90; a.show_fps = 1; a.ui_scale = 1.25f;
         a.key[PS2_ACT_CROSS][1] = SDL_SCANCODE_SPACE;
         a.pad[PS2_ACT_R2][1] = PS2_PADBIND_BUTTON(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+        a.pad[PS2_ACT_UP][1] = PS2_PADBIND_HATDIR(0, 0);
+        a.pad[PS2_ACT_RIGHT][1] = PS2_PADBIND_HATDIR(0, 1);
+        a.pad[PS2_ACT_DOWN][1] = PS2_PADBIND_HATDIR(0, 2);
+        a.pad[PS2_ACT_LEFT][1] = PS2_PADBIND_HATDIR(0, 3);
+        CHECK(!strcmp(ps2_padbind_name_ex(PS2_PADBIND_HATDIR(0, 0), 0), "Hat 1 Up")
+              && !strcmp(ps2_padbind_name_ex(PS2_PADBIND_AXISDIR(2, 1), 0), "Axis 3+")
+              && !strcmp(ps2_padbind_name_ex(PS2_PADBIND_BUTTON(0), 0), "Button 1"),
+              "joystick binding labels");
         a.deadzone = 0.15f; a.axis_scale = 1.4f; a.button_deadzone = 0.2f;
         a.invert[0] = 2; a.invert[1] = 3; a.diagonal = 0;
         a.square_latch = 1;

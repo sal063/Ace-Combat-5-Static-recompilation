@@ -5333,6 +5333,7 @@ enum { B_SELECT = 0, B_L3, B_R3, B_START, B_UP, B_RIGHT, B_DOWN, B_LEFT,
        B_L2, B_R2, B_L1, B_R1, B_TRIANGLE, B_CIRCLE, B_CROSS, B_SQUARE };
 
 static SDL_Gamepad *gamepad;
+static SDL_Joystick *joystick;
 
 static int window_hidden;
 void ps2_video_hidden(int on) { window_hidden = on; }
@@ -5365,30 +5366,107 @@ static int padbind_is_trigger(int code) {
 }
 
 static float padbind_value(int code) {
-    if (!gamepad || code <= 0) return 0.0f;
-    if (code & PS2_PADBIND_AXIS) {
-        int axis = (code & 0xFF) >> 1, v;
-        if (axis >= SDL_GAMEPAD_AXIS_COUNT) return 0.0f;
-        v = SDL_GetGamepadAxis(gamepad, (SDL_GamepadAxis)axis);
-        if (padbind_is_trigger(code))
-            v = trigger_raw(axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER ? &trig_l : &trig_r, v);
-        return ps2_pad_axis_value(v, code & 1);
+    if (code <= 0 || code > PS2_PADBIND_MAX) return 0.0f;
+    if (gamepad) {
+        if (code & PS2_PADBIND_HAT) {
+            static const Uint8 mask[4] = { SDL_HAT_UP, SDL_HAT_RIGHT, SDL_HAT_DOWN, SDL_HAT_LEFT };
+            SDL_Joystick *j = SDL_GetGamepadJoystick(gamepad);
+            int hat = (code & 0xFF) >> 2, dir = code & 3;
+            if (!j || hat >= SDL_GetNumJoystickHats(j)) return 0.0f;
+            return (SDL_GetJoystickHat(j, hat) & mask[dir]) ? 1.0f : 0.0f;
+        }
+        if (code & PS2_PADBIND_AXIS) {
+            int axis = (code & 0xFF) >> 1, v;
+            if (axis >= SDL_GAMEPAD_AXIS_COUNT) return 0.0f;
+            v = SDL_GetGamepadAxis(gamepad, (SDL_GamepadAxis)axis);
+            if (padbind_is_trigger(code))
+                v = trigger_raw(axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER ? &trig_l : &trig_r, v);
+            return ps2_pad_axis_value(v, code & 1);
+        }
+        if (code - 1 >= SDL_GAMEPAD_BUTTON_COUNT) return 0.0f;
+        return SDL_GetGamepadButton(gamepad, (SDL_GamepadButton)(code - 1)) ? 1.0f : 0.0f;
     }
-    if (code - 1 >= SDL_GAMEPAD_BUTTON_COUNT) return 0.0f;
-    return SDL_GetGamepadButton(gamepad, (SDL_GamepadButton)(code - 1)) ? 1.0f : 0.0f;
+    if (joystick) {
+        if (code & PS2_PADBIND_HAT) {
+            static const Uint8 mask[4] = { SDL_HAT_UP, SDL_HAT_RIGHT, SDL_HAT_DOWN, SDL_HAT_LEFT };
+            int hat = (code & 0xFF) >> 2, dir = code & 3;
+            if (hat >= SDL_GetNumJoystickHats(joystick)) return 0.0f;
+            return (SDL_GetJoystickHat(joystick, hat) & mask[dir]) ? 1.0f : 0.0f;
+        }
+        if (code & PS2_PADBIND_AXIS) {
+            int axis = (code & 0xFF) >> 1, v;
+            if (axis >= SDL_GetNumJoystickAxes(joystick)) return 0.0f;
+            v = SDL_GetJoystickAxis(joystick, axis);
+            return ps2_pad_axis_value(v, code & 1);
+        }
+        if (code - 1 >= SDL_GetNumJoystickButtons(joystick)) return 0.0f;
+        return SDL_GetJoystickButton(joystick, code - 1) ? 1.0f : 0.0f;
+    }
+    return 0.0f;
+}
+
+static void close_controller(void) {
+    if (gamepad) { SDL_CloseGamepad(gamepad); gamepad = NULL; }
+    if (joystick) { SDL_CloseJoystick(joystick); joystick = NULL; }
+}
+
+static int open_controller(SDL_JoystickID id, const char *verb) {
+    if (SDL_IsGamepad(id)) {
+        SDL_Gamepad *g = SDL_OpenGamepad(id);
+        if (g) {
+            close_controller();
+            gamepad = g;
+            trig_l.have_rest = trig_r.have_rest = 0;
+            ps2_log("pad: %s %s (gamepad)", SDL_GetGamepadName(gamepad), verb);
+            return 1;
+        }
+    }
+    {
+        SDL_Joystick *j = SDL_OpenJoystick(id);
+        if (j) {
+            close_controller();
+            joystick = j;
+            trig_l.have_rest = trig_r.have_rest = 0;
+            ps2_log("pad: %s %s (joystick, %d axes, %d buttons, %d hats)",
+                    SDL_GetJoystickName(joystick), verb,
+                    SDL_GetNumJoystickAxes(joystick),
+                    SDL_GetNumJoystickButtons(joystick),
+                    SDL_GetNumJoystickHats(joystick));
+            return 1;
+        }
+    }
+    return 0;
 }
 
 SDL_Gamepad *ps2_video_gamepad(void) { return gamepad; }
+SDL_Joystick *ps2_video_joystick(void) { return joystick; }
+
+SDL_JoystickID ps2_video_controller_id(void) {
+    if (gamepad) return SDL_GetGamepadID(gamepad);
+    if (joystick) return SDL_GetJoystickID(joystick);
+    return 0;
+}
+
+const char *ps2_video_controller_name(void) {
+    if (gamepad) return SDL_GetGamepadName(gamepad);
+    if (joystick) return SDL_GetJoystickName(joystick);
+    return NULL;
+}
+
+int ps2_video_controller_is_gamepad(void) { return gamepad != NULL; }
+
+float ps2_video_pad_action(int act) {
+    float v = 0.0f;
+    if ((!gamepad && !joystick) || act < 0 || act >= PS2_ACT_COUNT) return 0.0f;
+    for (int k = 0; k < PS2_BIND_SLOTS; k++)
+        if (ps2_cfg.pad[act][k] > 0)
+            v = fmaxf(v, padbind_value(ps2_cfg.pad[act][k]));
+    return v;
+}
 
 void ps2_video_select_gamepad(SDL_JoystickID id) {
-    SDL_Gamepad *g;
-    if (gamepad && SDL_GetGamepadID(gamepad) == id) return;
-    g = SDL_OpenGamepad(id);
-    if (!g) return;
-    if (gamepad) SDL_CloseGamepad(gamepad);
-    gamepad = g;
-    trig_l.have_rest = trig_r.have_rest = 0;
-    ps2_log("pad: %s selected", SDL_GetGamepadName(gamepad));
+    if (ps2_video_controller_id() == id) return;
+    open_controller(id, "selected");
 }
 
 #define MOUSE_WHEEL_NS 100000000ull
@@ -5525,7 +5603,8 @@ static void poll_input(void) {
                 value[act] = 1.0f;
                 if (act < PS2_ACT_BUTTONS) kbmask |= (u16)(1u << act);
             }
-            if (gamepad && code > 0) pad[act] = fmaxf(pad[act], padbind_value(code));
+            if ((gamepad || joystick) && code > 0)
+                pad[act] = fmaxf(pad[act], padbind_value(code));
         }
     }
     if (mouse_captured) mouse_input(keys, value);
@@ -5882,15 +5961,24 @@ static void pump_events(void) {
             swap_dirty = 1;
             break;
         case SDL_EVENT_GAMEPAD_ADDED:
-            if (!gamepad) {
-                gamepad = SDL_OpenGamepad(e.gdevice.which);
-                trig_l.have_rest = trig_r.have_rest = 0;
-                if (gamepad) ps2_log("pad: %s connected",
-                                     SDL_GetGamepadName(gamepad));
-            }
+            if (!gamepad && !joystick)
+                open_controller(e.gdevice.which, "connected");
             break;
         case SDL_EVENT_GAMEPAD_REMOVED:
-            if (gamepad) { SDL_CloseGamepad(gamepad); gamepad = NULL; }
+            if (gamepad && SDL_GetGamepadID(gamepad) == e.gdevice.which) {
+                SDL_CloseGamepad(gamepad);
+                gamepad = NULL;
+            }
+            break;
+        case SDL_EVENT_JOYSTICK_ADDED:
+            if (!gamepad && !joystick)
+                open_controller(e.jdevice.which, "connected");
+            break;
+        case SDL_EVENT_JOYSTICK_REMOVED:
+            if (joystick && SDL_GetJoystickID(joystick) == e.jdevice.which) {
+                SDL_CloseJoystick(joystick);
+                joystick = NULL;
+            }
             break;
         case SDL_EVENT_MOUSE_WHEEL:
             if (mouse_captured && e.wheel.y != 0.0f) {
@@ -5952,7 +6040,7 @@ static void pump_events(void) {
 static void *renderer_main(void *arg) {
     (void)arg;
     render_tid = SDL_GetCurrentThreadID();
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK)) {
         ps2_log("vk: SDL_Init: %s", SDL_GetError());
         pthread_mutex_lock(&list_lock);
         renderer_running = -1;
@@ -6019,12 +6107,15 @@ static void *renderer_main(void *arg) {
         int n = 0;
         SDL_JoystickID *ids = SDL_GetGamepads(&n);
         if (ids) {
-            if (n > 0 && !gamepad) {
-                gamepad = SDL_OpenGamepad(ids[0]);
-                if (gamepad)
-                    ps2_log("pad: %s connected", SDL_GetGamepadName(gamepad));
-            }
+            if (n > 0 && !gamepad && !joystick) open_controller(ids[0], "connected");
             SDL_free(ids);
+        }
+        if (!gamepad && !joystick) {
+            ids = SDL_GetJoysticks(&n);
+            if (ids) {
+                if (n > 0) open_controller(ids[0], "connected");
+                SDL_free(ids);
+            }
         }
     }
     pthread_mutex_lock(&list_lock);

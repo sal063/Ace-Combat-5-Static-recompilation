@@ -22,8 +22,11 @@ enum { PS2_MOUSE_WHEEL_UP = 6, PS2_MOUSE_WHEEL_DOWN, PS2_MOUSE_CODES };
 #define PS2_KEY_CODES (PS2_KEY_MOUSE + PS2_MOUSE_CODES)
 
 #define PS2_PADBIND_AXIS          0x100
+#define PS2_PADBIND_HAT           0x200
 #define PS2_PADBIND_BUTTON(b)     ((int)(b) + 1)
 #define PS2_PADBIND_AXISDIR(a, p) (PS2_PADBIND_AXIS | ((int)(a) << 1) | ((p) ? 1 : 0))
+#define PS2_PADBIND_HATDIR(h, d)  (PS2_PADBIND_HAT | (((int)(h) & 0x3F) << 2) | ((int)(d) & 3))
+#define PS2_PADBIND_MAX           0x2FF
 
 enum { PS2_PRESET_LOW, PS2_PRESET_MEDIUM, PS2_PRESET_HIGH, PS2_PRESET_ULTRA,
        PS2_PRESET_CUSTOM };
@@ -99,6 +102,7 @@ int  ps2_settings_take_dirty(void);
 const char *ps2_action_name(int act);
 const char *ps2_key_name(int scancode);
 const char *ps2_padbind_name(int code);
+const char *ps2_padbind_name_ex(int code, int is_gamepad);
 
 struct ps2_ctx;
 void ps2_settings_apply_game_patches(void);

@@ -42,6 +42,11 @@ typedef struct {
 } ps2_render_info;
 
 SDL_Gamepad *ps2_video_gamepad(void);
+SDL_Joystick *ps2_video_joystick(void);
+SDL_JoystickID ps2_video_controller_id(void);
+const char *ps2_video_controller_name(void);
+int ps2_video_controller_is_gamepad(void);
+float ps2_video_pad_action(int act);
 int ps2_video_square_step(void);
 void ps2_video_select_gamepad(SDL_JoystickID id);
 void ps2_video_render_info(ps2_render_info *out);

@@ -28,7 +28,7 @@ const char *const MOUSE_LOOK = "Hold to steer the right stick";
 int g_cap = CAP_NONE, g_cap_act, g_cap_slot;
 bool g_cap_armed;
 Uint64 g_cap_start;
-Sint16 g_cap_base[SDL_GAMEPAD_AXIS_COUNT];
+Sint16 g_cap_base[64];
 
 enum { TAB_NONE = -1, TAB_KEYBOARD = 4, TAB_CONTROLLER = 5, TAB_ANALOG = 6 };
 int g_want_tab = TAB_NONE;
@@ -160,12 +160,24 @@ void update_capture_arming() {
         if (ks[i]) return;
     if (SDL_GetMouseState(nullptr, nullptr)) return;
     SDL_Gamepad *g = ps2_video_gamepad();
+    SDL_Joystick *j = ps2_video_joystick();
     memset(g_cap_base, 0, sizeof g_cap_base);
     if (g) {
         for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; b++)
             if (SDL_GetGamepadButton(g, (SDL_GamepadButton)b)) return;
         for (int a = 0; a < SDL_GAMEPAD_AXIS_COUNT; a++)
             g_cap_base[a] = SDL_GetGamepadAxis(g, (SDL_GamepadAxis)a);
+    } else if (j) {
+        int nb = SDL_GetNumJoystickButtons(j);
+        int nh = SDL_GetNumJoystickHats(j);
+        int na = SDL_GetNumJoystickAxes(j);
+        for (int b = 0; b < nb; b++)
+            if (SDL_GetJoystickButton(j, b)) return;
+        for (int h = 0; h < nh; h++)
+            if (SDL_GetJoystickHat(j, h) != SDL_HAT_CENTERED) return;
+        if (na > 64) na = 64;
+        for (int a = 0; a < na; a++)
+            g_cap_base[a] = SDL_GetJoystickAxis(j, a);
     }
     g_cap_armed = true;
 }
@@ -185,11 +197,34 @@ bool capture_event(const SDL_Event *e) {
     }
     case SDL_EVENT_KEY_UP:
     case SDL_EVENT_GAMEPAD_BUTTON_UP:
+    case SDL_EVENT_JOYSTICK_BUTTON_UP:
         return true;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-        if (g_cap == CAP_PAD && g_cap_armed) {
+        if (g_cap == CAP_PAD && g_cap_armed && ps2_video_controller_is_gamepad()
+            && e->gbutton.which == ps2_video_controller_id()) {
             bind_pad(g_cap_act, g_cap_slot, PS2_PADBIND_BUTTON(e->gbutton.button));
             end_capture();
+        }
+        return true;
+    case SDL_EVENT_JOYSTICK_BUTTON_DOWN:
+        if (g_cap == CAP_PAD && g_cap_armed && !ps2_video_controller_is_gamepad()
+            && e->jbutton.which == ps2_video_controller_id()) {
+            bind_pad(g_cap_act, g_cap_slot, PS2_PADBIND_BUTTON(e->jbutton.button));
+            end_capture();
+        }
+        return true;
+    case SDL_EVENT_JOYSTICK_HAT_MOTION:
+        if (g_cap == CAP_PAD && g_cap_armed && !ps2_video_controller_is_gamepad()
+            && e->jhat.which == ps2_video_controller_id() && e->jhat.hat < 64) {
+            int dir = -1;
+            if (e->jhat.value == SDL_HAT_UP) dir = 0;
+            else if (e->jhat.value == SDL_HAT_RIGHT) dir = 1;
+            else if (e->jhat.value == SDL_HAT_DOWN) dir = 2;
+            else if (e->jhat.value == SDL_HAT_LEFT) dir = 3;
+            if (dir >= 0) {
+                bind_pad(g_cap_act, g_cap_slot, PS2_PADBIND_HATDIR(e->jhat.hat, dir));
+                end_capture();
+            }
         }
         return true;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
@@ -212,7 +247,9 @@ bool capture_event(const SDL_Event *e) {
         return true;
     }
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
-        if (g_cap == CAP_PAD && g_cap_armed && e->gaxis.axis < SDL_GAMEPAD_AXIS_COUNT) {
+        if (g_cap == CAP_PAD && g_cap_armed && ps2_video_controller_is_gamepad()
+            && e->gaxis.which == ps2_video_controller_id()
+            && e->gaxis.axis < SDL_GAMEPAD_AXIS_COUNT) {
             int axis = e->gaxis.axis;
             int d = (int)e->gaxis.value - (int)g_cap_base[axis];
             bool trig = axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER
@@ -220,6 +257,17 @@ bool capture_event(const SDL_Event *e) {
             if (d > 16000 || d < -16000) {
                 bind_pad(g_cap_act, g_cap_slot,
                          PS2_PADBIND_AXISDIR(axis, trig ? 1 : d > 0));
+                end_capture();
+            }
+        }
+        return true;
+    case SDL_EVENT_JOYSTICK_AXIS_MOTION:
+        if (g_cap == CAP_PAD && g_cap_armed && !ps2_video_controller_is_gamepad()
+            && e->jaxis.which == ps2_video_controller_id() && e->jaxis.axis < 64) {
+            int axis = e->jaxis.axis;
+            int d = (int)e->jaxis.value - (int)g_cap_base[axis];
+            if (d > 16000 || d < -16000) {
+                bind_pad(g_cap_act, g_cap_slot, PS2_PADBIND_AXISDIR(axis, d > 0));
                 end_capture();
             }
         }
@@ -243,8 +291,9 @@ void bind_cell(int kind, int act, int slot) {
     int code = act < 0 ? ps2_cfg.mouse_look[slot]
              : kind == CAP_PAD ? ps2_cfg.pad[act][slot] : ps2_cfg.key[act][slot];
     bool capturing = g_cap == kind && g_cap_act == act && g_cap_slot == slot;
+    int is_gp = ps2_video_controller_is_gamepad() || !ps2_video_controller_id();
     const char *label = capturing ? "..."
-                      : kind == CAP_PAD ? ps2_padbind_name(code) : ps2_key_name(code);
+                      : kind == CAP_PAD ? ps2_padbind_name_ex(code, is_gp) : ps2_key_name(code);
     bool dim = !code && !capturing;
     ImGui::PushID(kind * 1000 + act * 4 + slot);
     if (dim) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
@@ -777,22 +826,37 @@ void tab_keyboard() {
 }
 
 void tab_controller() {
-    SDL_Gamepad *cur = ps2_video_gamepad();
+    SDL_JoystickID cur_id = ps2_video_controller_id();
     int n = 0;
-    SDL_JoystickID *ids = SDL_GetGamepads(&n);
-    const char *preview = cur ? SDL_GetGamepadName(cur) : "No controller connected";
-    if (!preview) preview = "Controller";
+    SDL_JoystickID *ids = SDL_GetJoysticks(&n);
+    const char *cur_name = ps2_video_controller_name();
+    char preview_buf[192];
+    const char *preview = "No controller connected";
+    if (cur_id) {
+        snprintf(preview_buf, sizeof preview_buf, "%s%s",
+                 cur_name ? cur_name : "Controller",
+                 ps2_video_controller_is_gamepad() ? "" : " (Joystick)");
+        preview = preview_buf;
+    }
     if (ImGui::BeginCombo("Controller", preview)) {
         for (int i = 0; ids && i < n; i++) {
-            const char *name = SDL_GetGamepadNameForID(ids[i]);
+            bool is_gp = SDL_IsGamepad(ids[i]);
+            const char *name = is_gp ? SDL_GetGamepadNameForID(ids[i])
+                                     : SDL_GetJoystickNameForID(ids[i]);
             char label[192];
-            snprintf(label, sizeof label, "%s##%u", name ? name : "Controller", (unsigned)ids[i]);
-            bool sel = cur && SDL_GetGamepadID(cur) == ids[i];
+            snprintf(label, sizeof label, "%s%s##%u", name ? name : "Controller",
+                     is_gp ? "" : " (Joystick)", (unsigned)ids[i]);
+            bool sel = cur_id && cur_id == ids[i];
             if (ImGui::Selectable(label, sel)) ps2_video_select_gamepad(ids[i]);
         }
         ImGui::EndCombo();
     }
     SDL_free(ids);
+    if (cur_id && !ps2_video_controller_is_gamepad()) {
+        ImGui::TextColored(WARN,
+            "Flight stick / generic joystick active: click actions below to bind "
+            "axes, buttons, and POV hat directions.");
+    }
     bool block = ps2_cfg.block_input_in_menu != 0;
     if (ImGui::Checkbox("Hold the game's controls while this menu is open", &block)) {
         ps2_cfg.block_input_in_menu = block;
@@ -806,8 +870,9 @@ void tab_controller() {
     help("Ace Combat 5 zooms the map by how hard Square is pressed. With this on, each press, "
          "from a key or a controller, steps Square: held at half pressure, held fully, "
          "released. Shown in the top-right corner.");
-    ImGui::TextWrapped("Click a binding, then press a button, or push a stick or trigger in the "
-                       "direction you want. Esc cancels; Backspace or a right-click clears it.");
+    ImGui::TextWrapped("Click a binding, then press a button, move a hat switch, or push a stick "
+                       "or trigger in the direction you want. Esc cancels; Backspace or a "
+                       "right-click clears it.");
     if (ImGui::Button("Reset controller to defaults")) {
         ps2_settings_default_bindings(&ps2_cfg, 0, 1);
         changed(0);
@@ -816,14 +881,11 @@ void tab_controller() {
 }
 
 void stick_view(int s, float size) {
-    SDL_Gamepad *g = ps2_video_gamepad();
-    int ax = 0, ay = 0;
-    if (g) {
-        ax = SDL_GetGamepadAxis(g, s ? SDL_GAMEPAD_AXIS_RIGHTX : SDL_GAMEPAD_AXIS_LEFTX);
-        ay = SDL_GetGamepadAxis(g, s ? SDL_GAMEPAD_AXIS_RIGHTY : SDL_GAMEPAD_AXIS_LEFTY);
-    }
-    const float v[4] = { ps2_pad_axis_value(ay, 0), ps2_pad_axis_value(ay, 1),
-                         ps2_pad_axis_value(ax, 0), ps2_pad_axis_value(ax, 1) };
+    int base = s ? PS2_ACT_RS_UP : PS2_ACT_LS_UP;
+    const float v[4] = {
+        ps2_video_pad_action(base + 0), ps2_video_pad_action(base + 1),
+        ps2_video_pad_action(base + 2), ps2_video_pad_action(base + 3),
+    };
     unsigned char bx, by;
     ps2_pad_stick(ps2_cfg.deadzone, ps2_cfg.axis_scale, ps2_cfg.diagonal, ps2_cfg.invert[s], v,
                   nullptr, &bx, &by);
@@ -849,8 +911,8 @@ void tab_analog() {
     ImGui::TextWrapped("Controller sticks only. The game ignores the first half of each stick axis, "
                        "so a moved axis starts past it.");
     env_note("PS2_PAD_DEADZONE", "overrides the analog dead zone");
-    if (!ps2_video_gamepad())
-        ImGui::TextDisabled("Connect a controller to see the live preview.");
+    if (!ps2_video_controller_id())
+        ImGui::TextDisabled("Connect a controller or flight stick to see the live preview.");
     else
         ImGui::TextDisabled("Green: what the game receives. Blue: the game's dead zone.");
 
@@ -895,12 +957,10 @@ void tab_analog() {
         ImGui::EndTable();
     }
 
-    if (SDL_Gamepad *g = ps2_video_gamepad()) {
+    if (ps2_video_controller_id()) {
         ImGui::SeparatorText("Triggers");
         for (int t = 0; t < 2; t++) {
-            int raw = SDL_GetGamepadAxis(g, t ? SDL_GAMEPAD_AXIS_RIGHT_TRIGGER
-                                              : SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
-            float v = ps2_pad_axis_value(raw, 1);
+            float v = ps2_video_pad_action(t ? PS2_ACT_R2 : PS2_ACT_L2);
             unsigned char pressure;
             int held = ps2_pad_trigger(ps2_cfg.button_deadzone, v, &pressure);
             char overlay[48];
