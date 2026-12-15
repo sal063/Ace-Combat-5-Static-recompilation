@@ -145,16 +145,73 @@ static int seek64(FILE *fp, u64 off) { return _fseeki64(fp, (long long)off, SEEK
 static int seek64(FILE *fp, u64 off) { return fseeko(fp, (off_t)off, SEEK_SET); }
 #endif
 
+static void strip_trailing_sep(const char *path, char *buf, size_t cap) {
+    size_t n = snprintf(buf, cap, "%s", path ? path : "");
+    if (n >= cap) n = cap - 1;
+    while (n > 1 && (buf[n - 1] == '/' || buf[n - 1] == '\\')) {
+        if (n == 3 && buf[1] == ':') break;
+        buf[--n] = 0;
+    }
+}
+
 static int host_stat(const char *path, u64 *size, int *is_dir) {
+    char clean[1024];
+    strip_trailing_sep(path, clean, sizeof clean);
 #ifdef _WIN32
     struct _stat64 st;
-    if (_stat64(path, &st) != 0) return -1;
+    if (_stat64(clean, &st) != 0) return -1;
 #else
     struct stat st;
-    if (stat(path, &st) != 0) return -1;
+    if (stat(clean, &st) != 0) return -1;
 #endif
     if (size) *size = (u64)st.st_size;
     if (is_dir) *is_dir = S_ISDIR(st.st_mode);
+    return 0;
+}
+
+static int is_iso9660_file(const char *path) {
+    FILE *fp = fopen(path, "rb");
+    u8 sig[6];
+    int ok = 0;
+    if (!fp) return 0;
+    if (seek64(fp, (u64)16 * SECTOR + 1u) == 0 && fread(sig, 1, 5, fp) == 5)
+        ok = memcmp(sig, "CD001", 5) == 0;
+    fclose(fp);
+    return ok;
+}
+
+static int ends_with_iso(const char *name) {
+    size_t n = strlen(name);
+    if (n < 4) return 0;
+    return upc(name[n - 4]) == '.' && upc(name[n - 3]) == 'I'
+        && upc(name[n - 2]) == 'S' && upc(name[n - 1]) == 'O';
+}
+
+static int find_iso_in_dir(const char *dir, char *out, size_t cap) {
+    char probe[1400];
+    DIR *dp;
+    struct dirent *de;
+    /* Do not override an actual extracted disc tree */
+    snprintf(probe, sizeof probe, "%s/SYSTEM.CNF", dir);
+    if (host_stat(probe, NULL, NULL) == 0) return 0;
+    snprintf(probe, sizeof probe, "%s/BIN/DATA.PAC", dir);
+    if (host_stat(probe, NULL, NULL) == 0) return 0;
+    dp = opendir(dir);
+    if (!dp) return 0;
+    while ((de = readdir(dp)) != NULL) {
+        if (!ends_with_iso(de->d_name)) continue;
+        if ((size_t)snprintf(probe, sizeof probe, "%s/%s", dir, de->d_name) >= sizeof probe)
+            continue;
+        if (is_iso9660_file(probe)) {
+            size_t len = strlen(probe);
+            if (len < cap) {
+                memcpy(out, probe, len + 1);
+                closedir(dp);
+                return 1;
+            }
+        }
+    }
+    closedir(dp);
     return 0;
 }
 
@@ -1320,24 +1377,35 @@ static void resolve_claims(void) {
 }
 
 int ps2_vfs_open(const char *path) {
+    char clean[1024], iso_path[1024];
     u64 size;
     int is_dir;
     if (vfs_opened) return 0;
-    if (!path || !*path || host_stat(path, &size, &is_dir) != 0) {
-        ps2_log("vfs: no disc at '%s'", path ? path : "");
+    if (!path || !*path) {
+        ps2_log("vfs: no disc path provided");
         return -1;
     }
-    snprintf(vfs_path, sizeof vfs_path, "%s", path);
+    strip_trailing_sep(path, clean, sizeof clean);
+    if (host_stat(clean, &size, &is_dir) != 0) {
+        ps2_log("vfs: no disc at '%s'", clean);
+        return -1;
+    }
+    if (is_dir && find_iso_in_dir(clean, iso_path, sizeof iso_path)) {
+        ps2_log("vfs: found ISO image inside '%s': %s", clean, iso_path);
+        snprintf(clean, sizeof clean, "%s", iso_path);
+        is_dir = 0;
+    }
+    snprintf(vfs_path, sizeof vfs_path, "%s", clean);
     if (is_dir) {
         vfs_is_tree = 1;
-        tree_scan(path, "", 0);
+        tree_scan(clean, "", 0);
     } else {
         u8 pvd[SECTOR];
         u32 root_lsn, root_size;
-        image_fp = fopen(path, "rb");
+        image_fp = fopen(clean, "rb");
         if (!image_fp || image_sector(16, pvd) != 0
             || memcmp(pvd + 1, "CD001", 5) != 0) {
-            ps2_log("vfs: '%s' is not an ISO9660 image", path);
+            ps2_log("vfs: '%s' is not an ISO9660 image", clean);
             if (image_fp) fclose(image_fp);
             image_fp = NULL;
             return -1;

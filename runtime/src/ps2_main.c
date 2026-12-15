@@ -13,9 +13,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
+#include <dirent.h>
 #include <time.h>
 #include <pthread.h>
 #include <unistd.h>
+#include <SDL3/SDL.h>
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -63,7 +66,7 @@ const u8 *ps2_gs_framebuffer(u32 *w, u32 *h, u32 *stride);
 static const char *image_path = "ps2_image.bin";
 
 static int load_image(const char *dir) {
-    char path[1024];
+    char path[1152];
     FILE *fp;
     long n;
     u8 *dst;
@@ -111,7 +114,131 @@ static void dump_framebuffer(const char *path) {
     ps2_log("framebuffer written to %s (%ux%u)", path, w, h);
 }
 
-static volatile unsigned watchdog_seconds = 10;
+static int file_exists(const char *path) {
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return 0;
+    fclose(fp);
+    return 1;
+}
+
+static int file_is_iso9660(const char *path) {
+    FILE *fp = fopen(path, "rb");
+    u8 sig[5];
+    int ok = 0;
+    if (!fp) return 0;
+#ifdef _WIN32
+    if (_fseeki64(fp, (long long)16 * 2048 + 1, SEEK_SET) == 0 && fread(sig, 1, 5, fp) == 5)
+#else
+    if (fseeko(fp, (off_t)16 * 2048 + 1, SEEK_SET) == 0 && fread(sig, 1, 5, fp) == 5)
+#endif
+        ok = memcmp(sig, "CD001", 5) == 0;
+    fclose(fp);
+    return ok;
+}
+
+static int dir_has_image(const char *dir) {
+    char p[1152];
+    snprintf(p, sizeof p, "%s%s%s", dir, (*dir ? "/" : ""), image_path);
+    return file_exists(p);
+}
+
+static int copy_str(char *dst, size_t cap, const char *src) {
+    size_t len = strlen(src);
+    if (len >= cap) return 0;
+    memcpy(dst, src, len + 1);
+    return 1;
+}
+
+static int scan_dir_for_disc(const char *dir, char *out, size_t cap) {
+    static const char *const preferred[] = { "game.iso", "ac5.iso" };
+    char probe[1400];
+    DIR *dp;
+    struct dirent *de;
+    if (!dir || !*dir) return 0;
+    for (size_t i = 0; i < sizeof preferred / sizeof preferred[0]; i++) {
+        snprintf(probe, sizeof probe, "%s/%s", dir, preferred[i]);
+        if (file_is_iso9660(probe) && copy_str(out, cap, probe)) return 1;
+    }
+    snprintf(probe, sizeof probe, "%s/BIN/DATA.PAC", dir);
+    if (file_exists(probe) && copy_str(out, cap, dir)) return 1;
+    snprintf(probe, sizeof probe, "%s/disc/BIN/DATA.PAC", dir);
+    if (file_exists(probe)) {
+        snprintf(probe, sizeof probe, "%s/disc", dir);
+        if (copy_str(out, cap, probe)) return 1;
+    }
+    dp = opendir(dir);
+    if (!dp) return 0;
+    while ((de = readdir(dp)) != NULL) {
+        size_t n = strlen(de->d_name);
+        if (n < 4) continue;
+        if (toupper((unsigned char)de->d_name[n - 4]) == '.'
+            && toupper((unsigned char)de->d_name[n - 3]) == 'I'
+            && toupper((unsigned char)de->d_name[n - 2]) == 'S'
+            && toupper((unsigned char)de->d_name[n - 1]) == 'O') {
+            if ((size_t)snprintf(probe, sizeof probe, "%s/%s", dir, de->d_name) >= sizeof probe)
+                continue;
+            if (file_is_iso9660(probe) && copy_str(out, cap, probe)) {
+                closedir(dp);
+                return 1;
+            }
+        }
+    }
+    closedir(dp);
+    return 0;
+}
+
+static void get_exe_dir(char *out, size_t cap) {
+    const char *bp = SDL_GetBasePath();
+    size_t n;
+    if (!bp || !*bp) { out[0] = 0; return; }
+    n = snprintf(out, cap, "%s", bp);
+    if (n >= cap) n = cap - 1;
+    while (n > 1 && (out[n - 1] == '/' || out[n - 1] == '\\')) out[--n] = 0;
+}
+
+static const char *discover_data_dir(char *buf, size_t cap) {
+    const char *env = getenv("PS2_DATA_DIR");
+    char exe[1024], cand[1100];
+    if (env && *env && dir_has_image(env) && copy_str(buf, cap, env)) return buf;
+    if (dir_has_image(".")) { copy_str(buf, cap, "."); return buf; }
+    if (dir_has_image("generated")) { copy_str(buf, cap, "generated"); return buf; }
+    get_exe_dir(exe, sizeof exe);
+    if (exe[0]) {
+        static const char *const rel[] = { "", "/generated", "/../generated", "/../../generated" };
+        for (size_t i = 0; i < sizeof rel / sizeof rel[0]; i++) {
+            snprintf(cand, sizeof cand, "%s%s", exe, rel[i]);
+            if (dir_has_image(cand) && copy_str(buf, cap, cand)) return buf;
+        }
+    }
+    copy_str(buf, cap, ".");
+    return buf;
+}
+
+static const char *discover_disc(char *buf, size_t cap) {
+    const char *env = getenv("PS2_DISC");
+    char exe[1024], cand[1100];
+    if (!env || !*env) env = getenv("AC5_DISC");
+    if (env && *env) { snprintf(buf, cap, "%s", env); return buf; }
+    if (scan_dir_for_disc(".", buf, cap)) return buf;
+    if (scan_dir_for_disc("..", buf, cap)) return buf;
+    get_exe_dir(exe, sizeof exe);
+    if (exe[0]) {
+        static const char *const rel[] = { "", "/..", "/../..", "/../../.." };
+        for (size_t i = 0; i < sizeof rel / sizeof rel[0]; i++) {
+            snprintf(cand, sizeof cand, "%s%s", exe, rel[i]);
+            if (scan_dir_for_disc(cand, buf, cap)) return buf;
+        }
+    }
+    return NULL;
+}
+
+static void show_startup_error(int interactive, const char *title, const char *msg) {
+    fprintf(stderr, "%s: %s\n", title, msg);
+    if (interactive)
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title, msg, NULL);
+}
+
+static volatile unsigned watchdog_seconds = 0;
 static volatile int watchdog_armed = 1;
 
 static void *watchdog_main(void *arg) {
@@ -427,8 +554,9 @@ static LONG WINAPI ps2_crash_filter(EXCEPTION_POINTERS *ep) {
 
 static int ps2_game_main(int argc, char **argv) {
     ps2_settings_defaults(&ps2_cfg);
-    const char *dir = ".";
+    const char *dir = NULL;
     const char *disc = NULL;
+    char dir_auto[1024], disc_auto[1024];
     int want_video = 1, want_profile = 0, want_selftest = 0, want_vif_test = 0, want_vu_test = 0;
     int want_gs_test = 0, want_spu2_test = 0, want_hle_test = 0;
     int want_autoplay = 0, want_deint = 1;
@@ -520,10 +648,19 @@ static int ps2_game_main(int argc, char **argv) {
                    "  --stop-scene  finish once the game has been in scene\n"
                    "                state M.N for that many frames (90)\n"
                    "  --watchdog N  give up if no field is delivered for N seconds\n"
-                   "                (0 never gives up)\n",
+                   "                (0 never gives up, default)\n",
                    argv[0]);
             return 0;
         }
+        else if (argv[i][0] != '-' && !disc) {
+            disc = argv[i];
+        }
+    }
+    if (!dir) dir = discover_data_dir(dir_auto, sizeof dir_auto);
+    if (!disc && !want_gs_test && !want_vif_test && !want_vu_test && !want_hle_test
+        && !want_spu2_test && !ipu_test_file) {
+        disc = discover_disc(disc_auto, sizeof disc_auto);
+        if (disc) ps2_log("disc: auto-detected '%s'", disc);
     }
 
     {   const char *w = getenv("PS2_WATCH_MEM");
@@ -629,10 +766,37 @@ static int ps2_game_main(int argc, char **argv) {
     if (ps2_hook_before(0x0015CCB8u, ps2_ws_cam_hook, NULL, 0, "widescreen view") < 0)
         ps2_log("settings: widescreen view cannot hook the camera builder; "
                 "the 3D picture will not be widened");
-    if (load_image(dir) != 0) return 1;
+    if (load_image(dir) != 0) {
+        char msg[1536];
+        snprintf(msg, sizeof msg,
+                 "Could not find ps2_image.bin (looked in '%s').\n\n"
+                 "Make sure ps2_image.bin is next to ac5.exe (or inside generated/), "
+                 "or pass --data <folder>.", dir);
+        show_startup_error(want_video && !want_hidden && !want_selftest,
+                           "Ace Combat 5 - Missing Data Image", msg);
+        return 1;
+    }
     ps2_mod_init();
-    if (disc && ps2_vfs_open(disc) != 0)
-        ps2_log("warning: no disc at '%s'; CDVD requests will fail", disc);
+    if (!disc || ps2_vfs_open(disc) != 0) {
+        char msg[1536];
+        if (!disc) {
+            snprintf(msg, sizeof msg,
+                     "No Ace Combat 5 (USA, SLUS-20851) disc image was found.\n\n"
+                     "Place your NTSC-U .iso next to ac5.exe, drag and drop the .iso "
+                     "onto ac5.exe or play.bat, or launch with:\n"
+                     "  ac5.exe --disc \"path\\to\\Ace Combat 5.iso\"");
+        } else {
+            snprintf(msg, sizeof msg,
+                     "Could not open the game disc at:\n  %s\n\n"
+                     "Check that the path points to a valid NTSC-U (SLUS-20851) .iso "
+                     "or extracted disc folder.", disc);
+        }
+        ps2_log("error: %s", msg);
+        if (want_video && !want_hidden && !want_selftest) {
+            show_startup_error(1, "Ace Combat 5 - Disc Not Found", msg);
+            return 1;
+        }
+    }
     ps2_mod_start();
     rn_init();
     rn_dump_init();

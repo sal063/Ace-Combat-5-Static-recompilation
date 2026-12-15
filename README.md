@@ -12,19 +12,32 @@ There's no game code or assets in this repo. You bring your own copy of the game
 
 **On a Mac?** See [BUILD_MACOS.md](BUILD_MACOS.md) for Apple Silicon build steps.
 
-## What you need
+## Quick Start (Prebuilt Release)
+
+If you downloaded a prebuilt release instead of compiling from source, you do **not** need MSYS2, CMake, Ninja, Python, or the Vulkan SDK:
+
+1. Obtain your own copy of **Ace Combat 5: The Unsung War (USA, `SLUS-20851`)** as a `.iso` (or extracted disc folder).
+2. Place the `.iso` in the same folder as `ac5.exe` (or drag and drop the `.iso` onto `play.bat` or `ac5.exe`).
+3. Double-click `ac5.exe` (or `play.bat`) to play. Press **F4** (or **Select + Start** on a controller) at any time to open the settings menu.
+
+`ac5.exe` automatically finds `ps2_image.bin` and your `.iso` in its folder (or you can pass `--disc "path\to\game.iso"`). Allow ~20 seconds on the initial black screen while the game boots.
+
+## Building from Source
+
+### What you need
 
 - **The game.** The US release, serial SLUS-20851, as an ISO or as the extracted disc files. Other regions won't work because the config files are tied to addresses in the US executable.
-- **64-bit Windows** and a GPU with a Vulkan driver. I build and play on Windows 10.
-- **[MSYS2](https://www.msys2.org)**, for GCC and SDL3. In the MSYS2 UCRT64 shell run:
+- **64-bit Windows, Linux (including Steam Deck), or Apple Silicon macOS** and a GPU with a Vulkan 1.2+ driver supporting Dynamic Rendering.
+- **On Windows:** **[MSYS2](https://www.msys2.org)**, for GCC and SDL3. In the MSYS2 UCRT64 shell run:
 
   ```
   pacman -S mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-sdl3 mingw-w64-ucrt-x86_64-pkgconf
   ```
 
-  It has to be GCC 15 or newer. The generated code relies on guaranteed tail calls (`[[gnu::musttail]]`), and with an older compiler you get a CMake warning and an exe that can run out of stack.
+  It has to be GCC 15 or newer (or Clang 18+ on Linux/macOS). The generated code relies on guaranteed tail calls (`[[gnu::musttail]]`), and with an older compiler you get a CMake warning and an exe that can run out of stack.
+- **On Linux / Steam Deck:** install GCC 15+ or Clang 18+, SDL3 development headers, Vulkan headers/loader, `glslc`, CMake, Ninja, and Python 3, then run the same recompile and CMake steps with your Linux compiler (`cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release`).
 - **CMake** 3.20 or newer, and **Ninja** (`pip install ninja` is the easiest way to get it).
-- **The [Vulkan SDK](https://vulkan.lunarg.com)**. The build uses its `glslc` to compile the shaders.
+- **The [Vulkan SDK](https://vulkan.lunarg.com)** (or distro `shaderc`/`glslc` package on Linux). The build uses `glslc` to compile the shaders.
 - **Python 3.** Only the standard library is used, there's nothing to pip install. I'm on 3.12.
 
 ## Step 1: get the executable off the disc
@@ -136,7 +149,9 @@ Where your stuff goes:
 
 ### Controls
 
-Controllers go through SDL, so anything SDL recognizes as a gamepad should just work. Buttons map by position: the bottom face button is Cross, right is Circle, left is Square, top is Triangle. Bumpers are L1/R1, triggers are L2/R2, clicking the sticks gives L3/R3, and Back and Start are Select and Start.
+Controllers go through SDL, supporting both standard gamepads and generic USB joysticks / flight sticks (such as the Logitech Extreme 3D Pro, including axes, buttons, and POV hats). For gamepads, buttons map by position: the bottom face button is Cross, right is Circle, left is Square, top is Triangle. Bumpers are L1/R1, triggers are L2/R2, clicking the sticks gives L3/R3, and Back and Start are Select and Start. For flight sticks, pick your device in the **Controller** tab of the F4 menu and click each action to bind axes, buttons, or hat directions.
+
+Press **F4** (or **Select + Start** on a gamepad) to open the settings menu, where you can also configure true Hor+ widescreen/ultrawide support, high frame rate transform interpolation (>60 FPS), internal resolution, and mouse flight.
 
 L1, R1, L2 and R2 all keep a trigger's analog travel. To throttle with the triggers and yaw with the bumpers, like newer Ace Combat games, bind the triggers to L1/R1 and the bumpers to L2/R2.
 
