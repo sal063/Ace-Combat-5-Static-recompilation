@@ -18,6 +18,7 @@ typedef struct {
     VkFormat         color_format;
     uint32_t         image_count;
     float            max_anisotropy;
+    uint32_t         api_version;
 } ps2_ui_init_info;
 
 int  ps2_ui_init(const ps2_ui_init_info *info);

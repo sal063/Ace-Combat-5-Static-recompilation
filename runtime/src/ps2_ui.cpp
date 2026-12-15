@@ -1051,7 +1051,7 @@ int ps2_ui_init(const ps2_ui_init_info *info) {
     }
     g_color_format = info->color_format;
     ImGui_ImplVulkan_InitInfo vi = {};
-    vi.ApiVersion = VK_API_VERSION_1_3;
+    vi.ApiVersion = info->api_version ? info->api_version : VK_API_VERSION_1_2;
     vi.Instance = info->instance;
     vi.PhysicalDevice = info->phys;
     vi.Device = info->device;
