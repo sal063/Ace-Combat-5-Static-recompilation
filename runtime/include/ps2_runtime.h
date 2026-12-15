@@ -382,21 +382,32 @@ PS2_INLINE float ps2_ftz(float v) {
     return v;
 }
 PS2_INLINE float ps2_fclamp(double d) {
-    u32 u;
+    u64 bits;
+    u32 sign, exp, mant, u;
     float f;
-    if (d != d) {
-        u = PS2_FMAX_U;
+    memcpy(&bits, &d, 8);
+    sign = (u32)(bits >> 32) & 0x80000000u;
+    exp = (u32)((bits >> 52) & 0x7FFu);
+    if (exp == 0x7FFu) {
+        u = (bits & 0x000FFFFFFFFFFFFFull) ? PS2_FMAX_U : (sign | PS2_FMAX_U);
         memcpy(&f, &u, 4);
         return f;
     }
-    f = (float)d;
-    memcpy(&u, &f, 4);
-    if ((u & 0x7F800000u) == 0x7F800000u) {
-        u = (u & 0x80000000u) | PS2_FMAX_U;
+    if (exp > 1150u) {
+        u = sign | PS2_FMAX_U;
         memcpy(&f, &u, 4);
         return f;
     }
-    if ((u & 0x7F800000u) == 0) { u &= 0x80000000u; memcpy(&f, &u, 4); }
+    if (exp < 897u) {
+        u = sign;
+        memcpy(&f, &u, 4);
+        return f;
+    }
+    /* PS2 EE FPU/VU rounds toward zero (RZ): truncate the low 29 mantissa bits
+     * so unit-vector / quaternion dot products never overshoot 1.0f by 1 ULP. */
+    mant = (u32)((bits >> 29) & 0x007FFFFFu);
+    u = sign | ((exp - 896u) << 23) | mant;
+    memcpy(&f, &u, 4);
     return f;
 }
 PS2_INLINE float ps2_fadd(float a, float b) {

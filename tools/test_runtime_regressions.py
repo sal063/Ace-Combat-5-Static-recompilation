@@ -16,6 +16,7 @@ harness = r'''
 #include "ps2_runtime.h"
 #include <stdio.h>
 void ps2_preempt(void) {}
+void ps2_vu_control_stop(ps2_ctx *ctx, u32 v) { (void)ctx; (void)v; }
 u32 ps2_loop_ctr;
 void ps2_loop_service(void) {}
 const ps2_func_entry ps2_func_table[1] = {{0}};
@@ -39,7 +40,7 @@ harness += cleanup_source[start:end]
 harness += cleanup_source[start:end].replace('func_00356C38', 'old_cleanup_entry').replace('    goto L_00356C38;\n', '')
 words = [0x50800001, 0, 0, 0, 0x48428800, 0x03E00008, 0]
 insns = {0x1000+i*4: decode(w, 0x1000+i*4) for i,w in enumerate(words)}
-fn = SimpleNamespace(entry=0x1000, addrs=[0x1000,0x1008,0x100C,0x1010,0x1014], labels={0x1008})
+fn = SimpleNamespace(entry=0x1000, addrs=[0x1000,0x1008,0x100C,0x1010,0x1014], labels={0x1008}, delay_slots=set())
 program = SimpleNamespace(insns=insns, names={}, functions={0x1000:fn}, switches={}, in_text=lambda a: a in insns)
 harness += Emitter(program).emit_function(fn)
 harness += r'''
@@ -115,6 +116,27 @@ int main(void) {
                     || ctx.r[29].uw[0]!=4096;
     printf("Actual generated mission cleanup entry regression: %s\n",cleanup_bad?"FAIL":"PASS");
     bad+=cleanup_bad;
+    /* PS2 EE FPU rounds toward zero: unit quaternion dot product must never
+     * overshoot 1.0f into acosf domain error (issue #4). */
+    {
+        /* Exact unit quaternion whose RNE dot(q, q) = 1.00000012f (0x3F800001),
+         * triggering acosf FMAX, while PS2 EE RZ gives 1.0f (0x3F800000). */
+        float q[4] = { 0.0294674076f, 0.0559892692f, 0.082511127f, 0.994579732f };
+        float p0 = ps2_fmul(q[0], q[0]);
+        float p1 = ps2_fmul(q[1], q[1]);
+        float p2 = ps2_fmul(q[2], q[2]);
+        float p3 = ps2_fmul(q[3], q[3]);
+        float dot = ps2_fadd(ps2_fadd(ps2_fadd(p0, p1), p2), p3);
+        float near1 = ps2_fclamp(1.0 - 0x1p-25);
+        float over1 = ps2_fclamp(1.0 + 0x1p-25);
+        float tiny = ps2_fclamp(0x1p-126 * (1.0 - 0x1p-30));
+        float huge = ps2_fclamp(-1e39);
+        int rz_bad = (dot > 1.0f) || (near1 >= 1.0f) || (over1 != 1.0f)
+                   || (tiny != 0.0f) || (huge != -3.4028234663852886e+38f);
+        printf("PS2 EE FPU round-toward-zero regression: %s (dot=%.9g)\n",
+               rz_bad ? "FAIL" : "PASS", (double)dot);
+        bad += rz_bad;
+    }
     printf("Runtime regressions: %s\n",bad?"FAIL":"PASS");
     return bad ? 1 : 0;
 }
