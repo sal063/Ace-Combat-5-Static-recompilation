@@ -68,7 +68,7 @@ static void reanchor(void) {
     u32 fbw = 0;
     if (!ps2_cfg.widescreen || ps2_cfg.hud_layout != PS2_HUD_CENTERED) return;
     if (el.flags & RN_G_WORLD) return;
-    if (!(ps2_vk_display_aspect > 1.34f)) return;
+    if (!(ps2_vk_display_aspect > 1.34f) || !ps2_ws_world()) return;
     for (u32 i = 0; i < el.n; i++) {
         const held_prim *h = &el.held[i];
         if (h->st.rt != 0u) continue;
@@ -98,6 +98,96 @@ static void reanchor(void) {
         }
     }
     st2d.reanchored++;
+}
+
+/* Marks that sit on a point in the world are placed by the game with the
+ * narrowed widescreen projection, which also pulls them toward the middle of
+ * the screen vertically.  The 3D layer is stretched back vertically, so each
+ * mark moves the same way.  Prims that touch belong to one mark (a box and its
+ * label, the letters of a word), so they move as a unit.  The pitch ladder, a
+ * column of marks laid out about the screen centre, also gets the centred
+ * HUD's horizontal squeeze. */
+#define WS_LADDER_SITE 0x00137258u   /* the pitch ladder: a column of marks laid out about the screen centre */
+#define WS_MAXPRIM 512
+
+static int bb_touch(const float a[4], const float b[4]) {
+    const float g = 4.0f;
+    return a[0] - g <= b[2] && b[0] - g <= a[2] && a[1] - g <= b[3] && b[1] - g <= a[3];
+}
+
+static void restore_world_y(void) {
+    static float bb[WS_MAXPRIM][4];
+    static u16 grp[WS_MAXPRIM];
+    u32 n = el.n < WS_MAXPRIM ? el.n : WS_MAXPRIM, fbh = 0, fbw = 0;
+    float cy, sx;
+    if (!(el.flags & RN_G_WORLD) || !(ps2_ws_ky > 1.001f) || !ps2_ws_world()) return;
+    for (u32 i = 0; i < n; i++) {
+        const held_prim *h = &el.held[i];
+        bb[i][0] = bb[i][1] = 1e9f; bb[i][2] = bb[i][3] = -1e9f;
+        grp[i] = (u16)i;
+        if (h->st.rt != 0u) continue;
+        if (h->st.fb_h > fbh) fbh = h->st.fb_h;
+        if (h->st.fb_w > fbw) fbw = h->st.fb_w;
+        for (int k = 0; k < h->n; k++) {
+            if (h->v[k].x < bb[i][0]) bb[i][0] = h->v[k].x;
+            if (h->v[k].y < bb[i][1]) bb[i][1] = h->v[k].y;
+            if (h->v[k].x > bb[i][2]) bb[i][2] = h->v[k].x;
+            if (h->v[k].y > bb[i][3]) bb[i][3] = h->v[k].y;
+        }
+    }
+    if (!fbh) return;
+    cy = (float)fbh * 0.5f;
+    sx = 1.0f / ps2_ws_ky;
+    if (el.site == WS_LADDER_SITE) {
+        for (u32 i = 0; i < n; i++) {
+            held_prim *h = &el.held[i];
+            float dd = ((bb[i][1] + bb[i][3]) * 0.5f - cy) * (ps2_ws_ky - 1.0f);
+            float pcx = (float)fbw * 0.5f + 0.5f;
+            if (h->st.rt != 0u) continue;
+            if (h->st.tex_point) h->st.tex_point = 2;
+            for (int k = 0; k < h->n; k++) {
+                h->v[k].y += dd;
+                h->v[k].x = pcx + (h->v[k].x - pcx) * sx;
+                h->v[k].round_uv &= PS2_VK_RUV_SPRITE;
+            }
+        }
+        return;
+    }
+    /* merge touching prims into marks (small element counts, so the quadratic
+     * pass is cheap) */
+    for (int changed = 1; changed; ) {
+        changed = 0;
+        for (u32 i = 0; i < n; i++)
+            for (u32 j = i + 1; j < n; j++)
+                if (grp[i] != grp[j] && bb[i][2] >= bb[i][0] && bb[j][2] >= bb[j][0]
+                    && bb_touch(bb[i], bb[j])) {
+                    u16 from = grp[j], to = grp[i];
+                    for (u32 k = 0; k < n; k++) if (grp[k] == from) grp[k] = to;
+                    changed = 1;
+                }
+    }
+    for (u32 g = 0; g < n; g++) {
+        float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f, dd, pcx = 0.0f;
+        int any = 0;
+        for (u32 i = 0; i < n; i++) {
+            if (grp[i] != g || bb[i][2] < bb[i][0]) continue;
+            any = 1;
+            if (bb[i][0] < x0) x0 = bb[i][0];
+            if (bb[i][2] > x1) x1 = bb[i][2];
+            if (bb[i][1] < y0) y0 = bb[i][1];
+            if (bb[i][3] > y1) y1 = bb[i][3];
+        }
+        if (!any) continue;
+        /* only the place changes: squeezing a label's glyphs on their own
+         * smears them, so a mark keeps the stretched picture's width */
+        dd = ((y0 + y1) * 0.5f - cy) * (ps2_ws_ky - 1.0f);
+        (void)x0; (void)x1; (void)pcx;
+        for (u32 i = 0; i < n; i++) {
+            held_prim *h = &el.held[i];
+            if (grp[i] != g || h->st.rt != 0u) continue;
+            for (int k = 0; k < h->n; k++) h->v[k].y += dd;
+        }
+    }
 }
 
 static void element_end(void) {
@@ -131,6 +221,7 @@ static void element_end(void) {
     st2d.elements++;
     st2d.whole += native;
     reanchor();
+    restore_world_y();
     for (u32 i = 0; i < el.n; i++) {
         const held_prim *h = &el.held[i];
         st2d.rejected[h->reject]++;

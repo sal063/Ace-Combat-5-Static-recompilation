@@ -99,7 +99,11 @@ const char *ps2_action_name(int act);
 const char *ps2_key_name(int scancode);
 const char *ps2_padbind_name(int code);
 
+struct ps2_ctx;
 void ps2_settings_apply_game_patches(void);
+int  ps2_ws_cam_hook(struct ps2_ctx *ctx, void *user);   /* hook for the camera builder */
+int  ps2_ws_world(void);   /* 1 while the 3D picture uses the widescreen projection */
+extern float ps2_ws_ky;   /* vertical restore for the widescreen 3D layer, 1 when off */
 
 #define PS2_PAD_GAME_DEADZONE 0.5f
 

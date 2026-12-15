@@ -18,6 +18,15 @@ option(PS2_DIAG "compile the entry histogram and the guest-store watch in" OFF)
 
 find_package(Threads REQUIRED)
 
+if(APPLE)
+  # Homebrew prefix (Apple Silicon: /opt/homebrew, Intel: /usr/local)
+  execute_process(COMMAND brew --prefix OUTPUT_VARIABLE BREW_PREFIX
+                  OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+  if(BREW_PREFIX)
+    list(APPEND CMAKE_PREFIX_PATH "${BREW_PREFIX}")
+    set(ENV{PKG_CONFIG_PATH} "${BREW_PREFIX}/lib/pkgconfig:$ENV{PKG_CONFIG_PATH}")
+  endif()
+endif()
 find_package(Vulkan REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SDL3 REQUIRED sdl3)
@@ -119,7 +128,9 @@ target_include_directories(ac5 PRIVATE runtime/include "${GEN_DIR}"
 target_link_directories(ac5 PRIVATE ${SDL3_LIBRARY_DIRS})
 target_link_libraries(ac5 PRIVATE Threads::Threads m ${CMAKE_DL_LIBS}
                                   ${SDL3_LIBRARIES} Vulkan::Vulkan lua54)
-target_link_options(ac5 PRIVATE -static-libstdc++ -static-libgcc)
+if(NOT APPLE)
+  target_link_options(ac5 PRIVATE -static-libstdc++ -static-libgcc)
+endif()
 
 option(PS2_HOOK_ENTRIES "patchable entry sleds in generated code, for mod hooks" ON)
 set(GEN_COMPILE_OPTIONS "${GEN_OPT}" "-DPS2_GENERATED_CODE=1")
@@ -165,7 +176,9 @@ target_include_directories(gsreplay PRIVATE runtime/include "${GEN_DIR}"
 target_link_directories(gsreplay PRIVATE ${SDL3_LIBRARY_DIRS})
 target_link_libraries(gsreplay PRIVATE Threads::Threads m
                                        ${SDL3_LIBRARIES} Vulkan::Vulkan)
-target_link_options(gsreplay PRIVATE -static-libstdc++ -static-libgcc)
+if(NOT APPLE)
+  target_link_options(gsreplay PRIVATE -static-libstdc++ -static-libgcc)
+endif()
 if(PS2_DIAG)
   target_compile_definitions(gsreplay PRIVATE PS2_DIAG=1)
 endif()
