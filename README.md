@@ -241,6 +241,8 @@ The graphics preset follows your graphics chip at each start: High on a card wit
 
 **Speakers** can be set to 5.1 surround, upmixed from the game's stereo mix. It needs Windows set up for 5.1 or 7.1 speakers.
 
+**Native PS2** sets every option back to the game as the PS2 had it. It asks first, and leaves fixes, window settings, and control bindings alone.
+
 ## Optional: recompile the VU1 microprograms as well
 
 The PS2's VU1 runs small vector programs that the game uploads to it while it's running. They aren't in the executable as code, so `ps2recomp` never sees them. The ones the native renderer has replaced never run at all, and by default the runtime interprets the rest. You can record the ones the game really uses and compile those to C too, which is faster for whatever the native renderer doesn't cover yet.

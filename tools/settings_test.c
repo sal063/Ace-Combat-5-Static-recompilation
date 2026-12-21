@@ -125,6 +125,19 @@ int main(void) {
         CHECK(ps2_settings_preset_matches(&s) == PS2_PRESET_CUSTOM, "Auto resolution kept High");
     }
 
+    {
+        ps2_settings s = ps2_cfg;
+        s.pad[PS2_ACT_CROSS][0] = 12345;
+        ps2_settings_native(&s);
+        CHECK(s.internal_res == 1 && s.fxaa == 0 && s.ao == 0 && s.deband == 0 && s.anisotropy == 0
+              && feq(s.sharpen, 0.0f) && s.texture_replacements == 0 && s.graphics_auto == 0,
+              "Native PS2 left a picture addition on");
+        CHECK(s.game_169 == 0 && s.movie_fill == 0 && s.auto_continue == 0 && s.post_stall == 0
+              && s.widescreen == 0 && feq(s.fov_extra, 0.0f) && s.audio_output == 0,
+              "Native PS2 left an added feature on");
+        CHECK(s.pad[PS2_ACT_CROSS][0] == 12345 && s.window_mode == ps2_cfg.window_mode,
+              "Native PS2 changed bindings or the window");
+    }
     CHECK(ps2_cfg.key[PS2_ACT_CROSS][0] == SDL_SCANCODE_X && ps2_cfg.key[PS2_ACT_START][0] == SDL_SCANCODE_RETURN
           && ps2_cfg.key[PS2_ACT_LS_UP][0] == SDL_SCANCODE_W && ps2_cfg.key[PS2_ACT_LS_UP][1] == SDL_SCANCODE_KP_8,
           "default keyboard map");
@@ -328,6 +341,21 @@ int main(void) {
         ps2_cfg.widescreen = 1;
         ps2_settings_apply_game_patches();
         CHECK(ps2_r32(0x00440828u) == 0x12345678u, "patch overwrote an unexpected value");
+    }
+
+    {
+        /* Native PS2: the game on 4:3 once, then its own menu decides. */
+        ps2_w32(0x004432ACu, 0x00200000u);
+        ps2_w8(0x00200000u, 1u);
+        ps2_settings_native(&ps2_cfg);
+        ps2_settings_game_to_43();
+        ps2_settings_apply_game_patches();
+        CHECK(!ps2_game_is_169(), "Native PS2 left the game on 16:9");
+        ps2_w8(0x00200000u, 1u);
+        ps2_settings_apply_game_patches();
+        CHECK(ps2_game_is_169(), "the game's own 16:9 choice was overridden afterwards");
+        ps2_w32(0x004432ACu, 0u);
+        ps2_settings_defaults(&ps2_cfg);
     }
 
     {

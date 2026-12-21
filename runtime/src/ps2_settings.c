@@ -279,6 +279,30 @@ void ps2_settings_defaults(ps2_settings *s) {
     s->button_deadzone = 0.0f;
 }
 
+/* The game as the PS2 showed and played it: everything this port adds to the
+ * picture, sound, and play goes off.  Fixes stay, and so do the window,
+ * presentation, control bindings, and menu choices. */
+void ps2_settings_native(ps2_settings *s) {
+    ps2_settings_apply_preset(s, PS2_PRESET_LOW);
+    s->graphics_auto = 0;
+    s->brightness = 0.0f;
+    s->contrast = 1.0f;
+    s->gamma = 1.0f;
+    s->saturation = 1.0f;
+    s->deband = 0;
+    s->ao = 0;
+    s->texture_replacements = 0;
+    s->aspect = PS2_ASPECT_AUTO;
+    s->integer_scale = 0;
+    s->widescreen = 0;
+    s->fov_extra = 0.0f;
+    s->game_169 = 0;
+    s->movie_fill = 0;
+    s->post_stall = 0;
+    s->auto_continue = 0;
+    s->audio_output = 0;
+}
+
 static float clampf(float v, float lo, float hi) {
     return v < lo ? lo : v > hi ? hi : v;
 }
@@ -773,6 +797,10 @@ static void follow_sound_option(void) {
     }
 }
 
+/* Set from the menu's thread, done at the next field. */
+static volatile int want_43;
+void ps2_settings_game_to_43(void) { want_43 = 1; }
+
 void ps2_settings_apply_game_patches(void) {
     static int logged = -1;
     static float logged_fov;
@@ -786,6 +814,12 @@ void ps2_settings_apply_game_patches(void) {
     if (screen) {
         static int held;
         u8 cur = ps2_r8(screen);
+        if (want_43) {       /* once: the game's options menu decides after this */
+            want_43 = 0;
+            held = 0;
+            cur &= (u8)~1u;
+            ps2_w8(screen, cur);
+        }
         if (ps2_cfg.widescreen) {
             if (cur & 1u) { held = 1; ps2_w8(screen, (u8)(cur & ~1u)); }
         } else if ((ps2_cfg.game_169 || held) && !(cur & 1u)) {

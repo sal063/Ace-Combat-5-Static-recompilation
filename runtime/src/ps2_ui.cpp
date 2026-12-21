@@ -610,7 +610,7 @@ void draw_update_notice() {
 void tab_quick() {
     ImGuiStyle &st = ImGui::GetStyle();
     ImGui::SeparatorText("Graphics quality");
-    float w = (ImGui::GetContentRegionAvail().x - st.ItemSpacing.x * 3.0f) / 4.0f;
+    float w = (ImGui::GetContentRegionAvail().x - st.ItemSpacing.x * 4.0f) / 5.0f;
     float h = ImGui::GetFrameHeight() * 2.2f;
     for (int i = PS2_PRESET_ULTRA; i >= PS2_PRESET_LOW; i--) {
         bool sel = ps2_cfg.preset == i;
@@ -625,7 +625,29 @@ void tab_quick() {
         }
         if (sel) ImGui::PopStyleColor(2);
         ImGui::SetItemTooltip("%s", PRESETS[i].blurb);
-        if (i > PS2_PRESET_LOW) ImGui::SameLine();
+        ImGui::SameLine();
+    }
+    if (ImGui::Button("Native PS2", ImVec2(w, h))) ImGui::OpenPopup("Set everything to Native PS2?");
+    ImGui::SetItemTooltip("The game as the PS2 had it: this port's additions off. Asks first.");
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("Set everything to Native PS2?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted(
+            "Set all options to Native PS2?\n\n"
+            "Off: higher resolution and filtering, FXAA, sharpening, debanding, ambient occlusion,\n"
+            "texture packs, forced 16:9, cutscene fill, widescreen patch, extra field\n"
+            "of view, cobra and kulbit, 5.1 and Continue at start-up. The game's screen setting goes\n"
+            "to 4:3; its own options menu decides from then on.\n"
+            "If the HUD or map look squeezed afterwards, restart the game.\n\n"
+            "Fixes, window settings, and control bindings stay as they are.");
+        if (ImGui::Button("Set Native PS2", ImVec2(ImGui::GetFontSize() * 9.0f, 0.0f))) {
+            ps2_settings_native(&ps2_cfg);
+            ps2_settings_game_to_43();
+            changed(PS2_CFG_SWAPCHAIN | PS2_CFG_SAMPLER | PS2_CFG_FPS);
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(ImGui::GetFontSize() * 7.0f, 0.0f))) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
     }
     if (ps2_cfg.graphics_auto)
         ImGui::TextWrapped("Chosen for this graphics chip at each start: High on a card with "

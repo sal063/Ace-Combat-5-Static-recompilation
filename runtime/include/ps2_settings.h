@@ -125,6 +125,8 @@ enum { PS2_CFG_SWAPCHAIN = 1, PS2_CFG_WINDOW = 2, PS2_CFG_SAMPLER = 4,
        PS2_CFG_FPS = 8, PS2_CFG_SAVE = 16 };
 
 void ps2_settings_defaults(ps2_settings *s);
+void ps2_settings_native(ps2_settings *s);
+void ps2_settings_game_to_43(void);   /* put the game's screen option on 4:3, once */
 void ps2_settings_default_bindings(ps2_settings *s, int keyboard, int pad);
 void ps2_settings_apply_preset(ps2_settings *s, int preset);
 /* Swaps L1/L2, R1/R2, and Square/Select on the pad. Does nothing when
