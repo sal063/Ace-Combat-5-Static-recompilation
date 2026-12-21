@@ -179,6 +179,8 @@ Other keys:
 Both are off until you turn them on in the menu (F4) or in `ac5_settings.ini`.
 
 - `[display] fov_extra`: 0 to 30 degrees added to the view in missions.
+- `[game] post_stall = 1`: cobra and kulbit. Below 550 km/h hold L1+R1 and pull back; let go for a cobra, keep holding for a kulbit. The behaviour follows the PC mod "ACZ Enhanced Gunplay" by Volcano Water, Gamingroach, and SuperOstrich; all credit to them.
+
 ## Texture packs
 
 The game can draw replacement textures in place of its own. No textures come with this project; you bring your own.

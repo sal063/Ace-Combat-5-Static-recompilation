@@ -328,6 +328,7 @@ static void sanitize(ps2_settings *s) {
     s->widescreen = s->widescreen != 0;
     s->hud_layout = clampi(s->hud_layout, 0, 1);
     s->fov_extra = clampf(s->fov_extra, 0.0f, 30.0f);
+    s->post_stall = s->post_stall != 0;
     s->present_mode = clampi(s->present_mode, 0, 3);
     s->fps_limit = clampi(s->fps_limit, 0, 1000);
     s->show_fps = s->show_fps != 0;
@@ -417,6 +418,7 @@ static const cfg_field fields[] = {
     FI("game", "auto_continue", auto_continue, "1 load the latest save file at start-up, so Campaign offers Continue"),
     FI("game", "last_save_file", last_save_file, "the file last saved or loaded (0..2, -1 none yet)"),
     FF("display", "menu_scale", ui_scale, "0.5..3"),
+    FI("game", "post_stall", post_stall, "1 cobra and kulbit: below 550 km/h hold L1+R1 and pull back"),
     FI("input", "debug_views", debug_views, "1 F2 and F3 cycle the debugging depth views"),
     FI("input", "block_game_input_in_menu", block_input_in_menu, "1 on"),
     FI("input", "debug_hotkeys", debug_hotkeys,

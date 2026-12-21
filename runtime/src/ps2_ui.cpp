@@ -9,6 +9,7 @@
 #include "ps2_vk.h"
 #include "ps2_update.h"
 #include "ps2_version.h"
+#include "ps2_psm.h"
 
 #include "imgui.h"
 #include "imgui_impl_sdl3.h"
@@ -653,6 +654,18 @@ void tab_quick() {
     if (ImGui::Button("Dead zones")) g_want_tab = TAB_ANALOG;
 
     layout_control();
+
+    ImGui::SeparatorText("Game");
+    bool psm = ps2_cfg.post_stall != 0;
+    ImGui::BeginDisabled(!ps2_psm_available());
+    if (ImGui::Checkbox("Post-stall manoeuvres: cobra and kulbit (experimental)", &psm)) {
+        ps2_cfg.post_stall = psm;
+        changed(0);
+    }
+    ImGui::EndDisabled();
+    help("Below 550 km/h hold L1+R1 and pull back: let go for a cobra, keep holding for a "
+         "kulbit. After the PC mod ACZ Enhanced Gunplay by Volcano Water, Gamingroach, and "
+         "SuperOstrich.");
     update_controls();
 
     ImGui::Spacing();

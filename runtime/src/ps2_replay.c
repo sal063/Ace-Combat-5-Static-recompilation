@@ -615,6 +615,7 @@ void ps2_modapi_field_tick(void) {}
 /* ps2_jetfix.c hooks guest functions, and a replay runs none. */
 int  ps2_jetfix_pause(void) { return 0; }
 void ps2_jetfix_resume(int paused) { (void)paused; }
+int  ps2_psm_available(void) { return 0; }
 void ps2_modapi_input(ps2_pad_state *pads, int ports) { (void)pads; (void)ports; }
 
 void ps2_capture_report(const char *why) { (void)why; }
