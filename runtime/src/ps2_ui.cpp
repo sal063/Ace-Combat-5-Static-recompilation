@@ -1246,7 +1246,7 @@ void draw_menu() {
             ImGui::EndTabBar();
         }
         ImGui::Separator();
-        ImGui::TextDisabled("F4 or Esc closes  |  F11 or Alt+Enter toggles fullscreen  |  %s",
+        ImGui::TextDisabled("F4 or Esc closes  |  F11 or Alt+Enter toggles fullscreen  |  F12 screenshot  |  %s",
                             ps2_settings_path());
     }
     ImGui::End();

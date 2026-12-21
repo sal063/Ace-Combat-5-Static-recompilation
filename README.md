@@ -157,6 +157,7 @@ Other keys:
 
 - **F4**, or clicking both sticks together, opens and closes the settings menu
 - **F11** or **Alt+Enter** toggles fullscreen
+- **F12** saves the window as a PNG in a `screenshots` folder next to the settings file (they contain the game's artwork, so keep them for your own use)
 - **Esc** quits, or closes the settings menu if it's open
 - **F1** cycles ambient occlusion: off, on, and occlusion only
 - **F2** and **F3** are depth views for debugging: F3 cycles off, grey, and bands, and F2 picks which buffer is shown. They are off unless you tick **Cycle debug views** in the Keyboard tab or set `debug_views = 1` under `[input]` in the settings file

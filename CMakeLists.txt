@@ -23,7 +23,7 @@ find_package(Threads REQUIRED)
 
 find_package(Vulkan REQUIRED)
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(SDL3 REQUIRED sdl3)
+pkg_check_modules(SDL3 REQUIRED sdl3>=3.4.0)
 
 set(PS2_GENERATED_DIR "generated" CACHE STRING
     "recompiler output directory, relative to the source tree")
@@ -69,6 +69,7 @@ set(RUNTIME_SOURCES
     runtime/src/ps2_capture.c
     runtime/src/ps2_statecap.c
     runtime/src/ps2_settings.c
+    runtime/src/ps2_screenshot.c
     runtime/src/ps2_mod.c
     runtime/src/ps2_hook.c
     runtime/src/ps2_modapi.c
