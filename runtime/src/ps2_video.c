@@ -5052,6 +5052,7 @@ static void present_frame(VkCommandBuffer cmd, u32 image_index) {
                            0, sizeof(pp), &pp);
         vkCmdDraw(cmd, 3, 1, 0, 0);
     }
+    ps2_ui_cursor_idle();
     ps2_ui_draw(cmd);
     vkCmdEndRendering(cmd);
 

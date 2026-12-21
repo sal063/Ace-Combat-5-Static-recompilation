@@ -23,6 +23,8 @@ typedef struct {
 int  ps2_ui_init(const ps2_ui_init_info *info);
 void ps2_ui_shutdown(void);
 int  ps2_ui_event(const SDL_Event *e);
+/* Once per presented frame: hides an idle mouse pointer. */
+void ps2_ui_cursor_idle(void);
 int  ps2_ui_visible(void);
 void ps2_ui_set_visible(int on);
 int  ps2_ui_blocks_game_input(void);
