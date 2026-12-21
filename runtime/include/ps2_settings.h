@@ -83,6 +83,8 @@ typedef struct ps2_settings {
     int   block_input_in_menu;
     int   debug_hotkeys; /* 1: F5-F10 diagnostic capture buttons work */
     int   pad_layout;    /* PS2_LAYOUT_*: which swap the pad bindings carry */
+    int   game_169;      /* 1: keep the game's own screen option on 16:9 */
+    int   movie_fill;    /* 1: story cutscenes fill the 16:9 frame */
     int   key[PS2_ACT_COUNT][PS2_BIND_SLOTS];
     int   pad[PS2_ACT_COUNT][PS2_BIND_SLOTS];
     float deadzone;
@@ -138,6 +140,8 @@ const char *ps2_key_name(int scancode);
 const char *ps2_padbind_name(int code);
 
 void ps2_settings_apply_game_patches(void);
+/* 1 when the game itself is drawing for a 16:9 screen. */
+int ps2_game_is_169(void);
 
 float ps2_pad_axis_value(int raw, int positive);
 void  ps2_pad_stick(float deadzone, float axis_scale, int invert, const float v[4],

@@ -248,7 +248,7 @@ void ps2_settings_defaults(ps2_settings *s) {
     s->window_w = 1280;
     s->debug_views = 0;
     s->window_h = 896;
-    s->aspect = PS2_ASPECT_STRETCH;
+    s->aspect = PS2_ASPECT_AUTO;
     /* Release defaults: High (3x), borderless fullscreen, and normal debanding
      * except on integrated graphics. */
     ps2_settings_apply_preset(s, PS2_PRESET_HIGH);
@@ -266,6 +266,8 @@ void ps2_settings_defaults(ps2_settings *s) {
     s->block_input_in_menu = 1;
     s->debug_hotkeys = 0;
     s->pad_layout = PS2_LAYOUT_CLASSIC;
+    s->game_169 = 1;
+    s->movie_fill = 1;
     ps2_settings_default_bindings(s, 1, 1);
     s->deadzone = 0.0f;
     s->axis_scale = 1.33f;
@@ -328,6 +330,8 @@ static void sanitize(ps2_settings *s) {
     s->ui_scale = clampf(s->ui_scale, 0.5f, 3.0f);
     s->block_input_in_menu = s->block_input_in_menu != 0;
     s->debug_hotkeys = s->debug_hotkeys != 0;
+    s->game_169 = s->game_169 != 0;
+    s->movie_fill = s->movie_fill != 0;
     s->pad_layout = clampi(s->pad_layout, PS2_LAYOUT_CLASSIC, PS2_LAYOUT_MODERN);
     for (int a = 0; a < PS2_ACT_COUNT; a++)
         for (int k = 0; k < PS2_BIND_SLOTS; k++) {
@@ -406,6 +410,8 @@ static const cfg_field fields[] = {
     FI("input", "block_game_input_in_menu", block_input_in_menu, "1 on"),
     FI("input", "debug_hotkeys", debug_hotkeys,
        "1 diagnostic capture buttons: F5 scene capture, F6 graphics recording, F7 draw trace, F8 state capture, F9 frame capture, F10 counters"),
+    FI("display", "game_16_9", game_169, "1 keep the game's own screen option on 16:9; 0 leave it to the game's options menu"),
+    FI("display", "cutscene_fill", movie_fill, "1 story cutscenes fill the 16:9 screen (crops about 5% at each side)"),
     FI("input", "controller_layout", pad_layout,
        "0 classic (PS2), 1 modern (L1/L2, R1/R2, Square/Select swapped); the bindings below already carry it, so change it in the F4 menu"),
     FF("analog", "deadzone", deadzone, "PCSX2 Analog Deadzone, both sticks, 0..1"),
@@ -690,9 +696,36 @@ static const u32 ws_addr[2]  = { 0x00440828u, 0x0044082Cu };
 static const u32 ws_orig[2]  = { 0x440315C2u, 0x441013D7u };
 static const u32 ws_patch[2] = { 0x43D638F3u, 0x43EB7385u };
 
+/* The game keeps its screen option in bit 0 of the byte this word points at. */
+#define AC5_SCREEN_PTR 0x004432ACu
+
+static u32 screen_byte(void) {
+    u32 p = ps2_ram ? ps2_r32(AC5_SCREEN_PTR) : 0u;
+    return p >= 0x00100000u && p < 0x02000000u ? p : 0u;
+}
+
+int ps2_game_is_169(void) {
+    u32 p = screen_byte();
+    return p && (ps2_r8(p) & 1u);
+}
+
 void ps2_settings_apply_game_patches(void) {
     static int logged = -1;
     if (!ps2_ram) return;
+    /* The widescreen patch widens the view itself and expects the game in 4:3;
+     * with the game's own 16:9 as well, the picture is squeezed.  While the patch
+     * is on the game's option is held at 4:3, and put back afterwards. */
+    u32 screen = screen_byte();
+    if (screen) {
+        static int held;
+        u8 cur = ps2_r8(screen);
+        if (ps2_cfg.widescreen) {
+            if (cur & 1u) { held = 1; ps2_w8(screen, (u8)(cur & ~1u)); }
+        } else if ((ps2_cfg.game_169 || held) && !(cur & 1u)) {
+            held = 0;
+            ps2_w8(screen, (u8)(cur | 1u));
+        }
+    }
     for (int i = 0; i < 2; i++) {
         u32 cur = ps2_r32(ws_addr[i]);
         if (ps2_cfg.widescreen) {

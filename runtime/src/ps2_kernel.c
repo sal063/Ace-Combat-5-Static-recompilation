@@ -995,10 +995,13 @@ void ps2_syscall(ps2_ctx *ctx) {
     }
 }
 
+void ps2_moviefill_field(void);
+
 static void deliver_vblank(void) {
     memset(&intr_ctx.r[0], 0, sizeof(intr_ctx.r));
     intr_ctx.r[29].ud[0] = intr_stack_top;
     intr_ctx.cop0[12] = 0x70000000u;
+    ps2_moviefill_field();
     ps2_gs_vblank();
     ps2_timers_tick();
     ps2_pad_latch();

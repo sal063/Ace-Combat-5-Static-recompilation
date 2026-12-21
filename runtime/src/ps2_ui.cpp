@@ -386,7 +386,19 @@ void aspect_controls() {
         changed(0);
 }
 
+/* The original 16:9 patch, kept out of the way: the game's own widescreen
+ * option (on by default here) does the job. */
 void widescreen_control() {
+    const char *title = ps2_cfg.widescreen ? "Legacy widescreen patch (on)###legacyws"
+                                           : "Legacy widescreen patch###legacyws";
+    /* A tree node, not a header: no coloured bar, just the menu's background. */
+    bool open = ImGui::TreeNode(title);
+    help("The port's first 16:9 method, a patch to two camera values. It is kept for "
+         "anyone who relies on it, but it only reaches some views: in an arcade flight it "
+         "changed nothing and the picture came out stretched. The game's own screen "
+         "option (Set native 16:9 on game by default) gives correct shapes, and is the one to use. "
+         "Ticking the patch holds the game's option at 4:3 so the two do not stack.");
+    if (!open) return;
     bool ws = ps2_cfg.widescreen != 0;
     if (ImGui::Checkbox("Widescreen (16:9)", &ws)) {
         ps2_cfg.widescreen = ws;
@@ -411,6 +423,7 @@ void widescreen_control() {
         if (h > 0 && std::fabs((float)w / (float)h - 16.0f / 9.0f) > 0.05f)
             ImGui::TextColored(WARN, "This window is not 16:9, so Stretch distorts the picture. Pick Auto.");
     }
+    ImGui::TreePop();
 }
 
 const char *const PRESENT_MODES[] = {
@@ -566,7 +579,6 @@ void tab_quick() {
     ImGui::SeparatorText("Display");
     resolution_controls();
     aspect_controls();
-    widescreen_control();
     present_controls();
     bool fps = ps2_cfg.show_fps != 0;
     if (ImGui::Checkbox("Show FPS counter", &fps)) { ps2_cfg.show_fps = fps; changed(0); }
@@ -602,7 +614,6 @@ void tab_display() {
 
     ImGui::SeparatorText("Picture");
     aspect_controls();
-    widescreen_control();
     bool is = ps2_cfg.integer_scale != 0;
     if (ImGui::Checkbox("Integer scaling", &is)) { ps2_cfg.integer_scale = is; changed(0); }
     help("Scale only by whole multiples of the game's 448 lines, leaving a border instead of "
@@ -619,9 +630,16 @@ void tab_display() {
     present_controls();
 
     ImGui::SeparatorText("Interface");
+    bool g169 = ps2_cfg.game_169 != 0;
+    if (ImGui::Checkbox("Set native 16:9 on game by default", &g169)) { ps2_cfg.game_169 = g169; changed(0); }
+    help("Keeps the game's own screen setting on 16:9. Off: the game's options menu decides.");
+    bool fill = ps2_cfg.movie_fill != 0;
+    if (ImGui::Checkbox("Cutscenes fill the screen", &fill)) { ps2_cfg.movie_fill = fill; changed(0); }
+    help("Removes the black bar under story cutscenes. About 5% is cropped at each side.");
     bool fps = ps2_cfg.show_fps != 0;
     if (ImGui::Checkbox("Show FPS counter", &fps)) { ps2_cfg.show_fps = fps; changed(0); }
     if (ImGui::SliderFloat("Menu text size", &ps2_cfg.ui_scale, 0.75f, 2.0f, "%.2fx")) changed(0);
+    widescreen_control();
 }
 
 void tab_rendering() {

@@ -621,6 +621,8 @@ void rn_dma_transfer_slow(int ch, u32 madr, u32 qwc, int after) {
     (void)ch; (void)madr; (void)qwc; (void)after;
 }
 unsigned ps2_vblank_budget(void) { return 0u; }
+void ps2_moviefill_field(void) {}
+int ps2_moviefill_active(void) { return 0; }
 void ps2_finish(const char *why) {
     fprintf(stderr, "[REPLAY] finish: %s\n", why ? why : "?");
     exit(0);

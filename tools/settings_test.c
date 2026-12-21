@@ -100,7 +100,7 @@ int main(void) {
           ps2_cfg.texture_budget_mb);
     CHECK(ps2_cfg.anisotropy == 8 && ps2_cfg.deinterlace == 1
           && ps2_cfg.fxaa == 1 && ps2_cfg.deband == 1 && feq(ps2_cfg.sharpen, 0.2f) && ps2_cfg.scale_filter == PS2_SCALE_SHARP
-          && ps2_cfg.aspect == PS2_ASPECT_STRETCH && ps2_cfg.present_mode == PS2_PRESENT_MAILBOX
+          && ps2_cfg.aspect == PS2_ASPECT_AUTO && ps2_cfg.present_mode == PS2_PRESENT_MAILBOX
           && ps2_cfg.window_w == 1280 && ps2_cfg.window_h == 896 && ps2_cfg.widescreen == 0
           && ps2_cfg.internal_res == 3,
           "defaults differ from the expected ones");
