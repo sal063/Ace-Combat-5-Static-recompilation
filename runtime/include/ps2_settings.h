@@ -94,6 +94,7 @@ typedef struct ps2_settings {
     float axis_scale;
     float button_deadzone;
     int   invert[2];
+    int   audio_output;  /* 0 stereo, 1 5.1 upmix when the device has 6+ channels */
 } ps2_settings;
 
 extern ps2_settings ps2_cfg;
@@ -145,6 +146,8 @@ const char *ps2_padbind_name(int code);
 void ps2_settings_apply_game_patches(void);
 /* 1 when the game itself is drawing for a 16:9 screen. */
 int ps2_game_is_169(void);
+
+const char *ps2_audio_output_status(void);   /* ps2_audio.c */
 
 float ps2_pad_axis_value(int raw, int positive);
 void  ps2_pad_stick(float deadzone, float axis_scale, int invert, const float v[4],

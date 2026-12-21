@@ -57,6 +57,7 @@ set(RUNTIME_SOURCES
     runtime/src/ps2_nustream.c
     runtime/src/ps2_memcard.c
     runtime/src/ps2_audio.c
+    runtime/src/ps2_upmix.c
     runtime/src/ps2_sif.c
     runtime/src/ps2_vfs.c
     runtime/src/ps2_hle_test.c

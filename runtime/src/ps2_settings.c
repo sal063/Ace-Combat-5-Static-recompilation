@@ -349,6 +349,7 @@ static void sanitize(ps2_settings *s) {
     s->button_deadzone = clampf(s->button_deadzone, 0.0f, 1.0f);
     s->invert[0] = clampi(s->invert[0], 0, 3);
     s->invert[1] = clampi(s->invert[1], 0, 3);
+    s->audio_output = clampi(s->audio_output, 0, 1);
 }
 
 typedef struct {
@@ -428,6 +429,8 @@ static const cfg_field fields[] = {
     FF("analog", "button_deadzone", button_deadzone, "PCSX2 Button/Trigger Deadzone, 0..1"),
     FI("analog", "invert_left", invert[0], "0 none, 1 left/right, 2 up/down, 3 both"),
     FI("analog", "invert_right", invert[1], "0 none, 1 left/right, 2 up/down, 3 both"),
+    FI("audio", "output", audio_output,
+       "0 stereo, 1 5.1 surround upmixed from the stereo mix (only when the sound device has 6 or more channels)"),
 };
 
 /* -1: not set by the environment */
@@ -718,9 +721,38 @@ int ps2_game_is_169(void) {
     return p && (ps2_r8(p) & 1u);
 }
 
+/* The game's own Sound option: a byte of the block its options pointer names,
+ * 0 monaural, 1 stereo, 2 surround.  While 5.1 is selected here it is held at
+ * surround; turning 5.1 off puts the earlier choice back. */
+#define AC5_OPTIONS_PTR  0x004432ACu
+#define AC5_SOUND_OFFSET 0x11u
+static void follow_sound_option(void) {
+    static int held;
+    static u8 before = 1;
+    u32 block = ps2_r32(AC5_OPTIONS_PTR);
+    if (block < 0x00100000u || block >= 0x02000000u - AC5_SOUND_OFFSET) return;
+    u8 cur = ps2_r8(block + AC5_SOUND_OFFSET);
+    if (cur > 2u) return;
+    if (ps2_cfg.audio_output == 1) {
+        if (!held) before = cur;
+        held = 1;
+        if (cur != 2u) {
+            ps2_w8(block + AC5_SOUND_OFFSET, 2u);
+            ps2_log("settings: the game's Sound option set to Surround");
+        }
+    } else if (held) {
+        held = 0;
+        if (cur == 2u && before != 2u) {
+            ps2_w8(block + AC5_SOUND_OFFSET, before);
+            ps2_log("settings: the game's Sound option put back");
+        }
+    }
+}
+
 void ps2_settings_apply_game_patches(void) {
     static int logged = -1;
     if (!ps2_ram) return;
+    follow_sound_option();
     /* The widescreen patch widens the view itself and expects the game in 4:3;
      * with the game's own 16:9 as well, the picture is squeezed.  While the patch
      * is on the game's option is held at 4:3, and put back afterwards. */
