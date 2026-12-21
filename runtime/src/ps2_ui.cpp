@@ -7,6 +7,8 @@
 #include "ps2_texrep.h"
 #include "ps2_texhd.h"
 #include "ps2_vk.h"
+#include "ps2_update.h"
+#include "ps2_version.h"
 
 #include "imgui.h"
 #include "imgui_impl_sdl3.h"
@@ -545,6 +547,58 @@ void layout_control() {
          "Square with Select. The game's own button prompts keep the PS2 names.");
 }
 
+void update_controls() {
+    ImGui::SeparatorText("Updates");
+    bool on = ps2_cfg.check_updates != 0;
+    if (ImGui::Checkbox("Check for a newer release at start", &on)) {
+        ps2_cfg.check_updates = on;
+        changed(0);
+        if (on && ps2_update_state() == PS2_UPDATE_IDLE) ps2_update_check();
+    }
+    help("Asks GitHub for the number of this project's latest release. Nothing about you is "
+         "sent, and nothing is downloaded or installed.");
+    int state = ps2_update_state();
+    if (state == PS2_UPDATE_CHECKING) ImGui::Text("Version %s: checking...", PS2_VERSION);
+    else if (state == PS2_UPDATE_CURRENT) ImGui::Text("Version %s: up to date.", PS2_VERSION);
+    else if (state == PS2_UPDATE_FAILED) ImGui::Text("Version %s: GitHub could not be asked.", PS2_VERSION);
+    else ImGui::Text("Version %s", PS2_VERSION);
+}
+
+bool update_available() {
+    return ps2_cfg.check_updates && ps2_update_state() == PS2_UPDATE_NEWER;
+}
+
+/* Above the tabs while a newer release is known. */
+void update_banner() {
+    if (!update_available()) return;
+    ImGui::TextColored(WARN, "Version %s is available (this is %s).", ps2_update_latest(), PS2_VERSION);
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Open the release page") && !SDL_OpenURL(PS2_RELEASE_PAGE))
+        ps2_log("update: could not open %s: %s", PS2_RELEASE_PAGE, SDL_GetError());
+}
+
+/* Ten seconds from the first picture drawn after the answer came. */
+bool update_notice_due() {
+    static Uint64 start;
+    if (!update_available()) return false;
+    if (!start) start = SDL_GetTicks();
+    return SDL_GetTicks() - start < 10000;
+}
+
+void draw_update_notice() {
+    ImGuiIO &io = ImGui::GetIO();
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, 10.0f * g_dpi), ImGuiCond_Always,
+                            ImVec2(0.5f, 0.0f));
+    ImGui::SetNextWindowBgAlpha(0.75f);
+    const ImGuiWindowFlags f = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize
+                             | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing
+                             | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoMove;
+    if (ImGui::Begin("##update", nullptr, f))
+        ImGui::TextColored(WARN, "Version %s is available. Press F4 for the release page.",
+                           ps2_update_latest());
+    ImGui::End();
+}
+
 void tab_quick() {
     ImGuiStyle &st = ImGui::GetStyle();
     ImGui::SeparatorText("Graphics quality");
@@ -590,6 +644,9 @@ void tab_quick() {
     if (ImGui::Button("Controller bindings")) g_want_tab = TAB_CONTROLLER;
     ImGui::SameLine();
     if (ImGui::Button("Dead zones")) g_want_tab = TAB_ANALOG;
+
+    layout_control();
+    update_controls();
 
     ImGui::Spacing();
     ImGui::Separator();
@@ -1223,6 +1280,7 @@ void draw_menu() {
     bool open = true;
     if (ImGui::Begin("Ace Combat 5 - Settings###ps2settings", &open, ImGuiWindowFlags_NoCollapse)) {
         float footer = ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y * 2.0f;
+        update_banner();
         if (ImGui::BeginTabBar("tabs")) {
             static const char *const TABS[] = {
                 "Quick", "Display", "Rendering", "Post-processing",
@@ -1382,7 +1440,9 @@ int ps2_ui_event(const SDL_Event *e) {
 }
 
 void ps2_ui_draw(VkCommandBuffer cmd) {
-    if (!g_init || (!g_visible && !ps2_cfg.show_fps && g_start_note <= 0.0f)) return;
+    if (!g_init) return;
+    bool notice = update_notice_due();
+    if (!g_visible && !ps2_cfg.show_fps && g_start_note <= 0.0f && !notice) return;
     ImGuiIO &io = ImGui::GetIO();
     if (g_cap == CAP_PAD) io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
     else io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
@@ -1394,6 +1454,7 @@ void ps2_ui_draw(VkCommandBuffer cmd) {
     ImGui::NewFrame();
     if (ps2_cfg.show_fps) draw_fps();
     if (g_start_note > 0.0f) draw_start_note();
+    if (notice && !g_visible) draw_update_notice();
     if (g_visible) {
         draw_menu();
         draw_capture_popup();

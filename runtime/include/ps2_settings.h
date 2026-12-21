@@ -87,6 +87,7 @@ typedef struct ps2_settings {
     int   pad_layout;    /* PS2_LAYOUT_*: which swap the pad bindings carry */
     int   game_169;      /* 1: keep the game's own screen option on 16:9 */
     int   movie_fill;    /* 1: story cutscenes fill the 16:9 frame */
+    int   check_updates; /* ask GitHub at start whether a newer release exists */
     int   key[PS2_ACT_COUNT][PS2_BIND_SLOTS];
     int   pad[PS2_ACT_COUNT][PS2_BIND_SLOTS];
     float deadzone;

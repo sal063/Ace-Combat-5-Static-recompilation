@@ -1,6 +1,7 @@
 #include "ps2_runtime.h"
 #include "ps2_continue.h"
 #include "ps2_settings.h"
+#include "ps2_update.h"
 #include "ps2_hle.h"
 #include "ps2_statecap.h"
 #include "ps2_capture.h"
@@ -657,6 +658,9 @@ int main(int argc, char **argv) {
     }
     video_active = want_video;
     ps2_audio_start();
+    /* Hidden and headless runs stay off the network. */
+    if (ps2_cfg.check_updates && ((want_video && !want_hidden) || getenv("PS2_UPDATE_TEST")))
+        ps2_update_check();
 
     ps2_cpu.r[29].ud[0] = 0x01FFFF00u;
     ps2_cpu.r[28].ud[0] = 0;

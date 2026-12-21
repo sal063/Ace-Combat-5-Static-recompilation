@@ -70,6 +70,7 @@ set(RUNTIME_SOURCES
     runtime/src/ps2_statecap.c
     runtime/src/ps2_settings.c
     runtime/src/ps2_screenshot.c
+    runtime/src/ps2_update.c
     runtime/src/ps2_mod.c
     runtime/src/ps2_hook.c
     runtime/src/ps2_modapi.c
@@ -166,6 +167,10 @@ target_compile_options(${PS2_GAME} PRIVATE
     -Wno-unused-parameter -Wno-unused-variable -Wno-unused-but-set-variable
     $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
 
+if(WIN32)
+  target_link_libraries(ac5 PRIVATE winhttp)   # the update check
+endif()
+
 set(REPLAY_SOURCES ${RUNTIME_SOURCES})
 list(REMOVE_ITEM REPLAY_SOURCES runtime/src/ps2_main.c
                                 runtime/src/ps2_continue.c
@@ -191,6 +196,9 @@ target_link_directories(gsreplay PRIVATE ${SDL3_LIBRARY_DIRS})
 target_link_libraries(gsreplay PRIVATE Threads::Threads m
                                        ${SDL3_LIBRARIES} Vulkan::Vulkan ${PS2_ZLIB})
 target_link_options(gsreplay PRIVATE -static-libstdc++ -static-libgcc)
+if(WIN32)
+  target_link_libraries(gsreplay PRIVATE winhttp)
+endif()
 if(PS2_DIAG)
   target_compile_definitions(gsreplay PRIVATE PS2_DIAG=1)
 endif()

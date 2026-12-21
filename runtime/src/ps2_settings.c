@@ -270,6 +270,7 @@ void ps2_settings_defaults(ps2_settings *s) {
     s->pad_layout = PS2_LAYOUT_CLASSIC;
     s->game_169 = 1;
     s->movie_fill = 1;
+    s->check_updates = 1;
     ps2_settings_default_bindings(s, 1, 1);
     s->deadzone = 0.0f;
     s->axis_scale = 1.33f;
@@ -337,6 +338,7 @@ static void sanitize(ps2_settings *s) {
     s->game_169 = s->game_169 != 0;
     s->movie_fill = s->movie_fill != 0;
     s->pad_layout = clampi(s->pad_layout, PS2_LAYOUT_CLASSIC, PS2_LAYOUT_MODERN);
+    s->check_updates = s->check_updates != 0;
     for (int a = 0; a < PS2_ACT_COUNT; a++)
         for (int k = 0; k < PS2_BIND_SLOTS; k++) {
             if (s->key[a][k] < 0 || s->key[a][k] >= SDL_SCANCODE_COUNT) s->key[a][k] = 0;
@@ -420,6 +422,7 @@ static const cfg_field fields[] = {
     FI("display", "cutscene_fill", movie_fill, "1 story cutscenes fill the 16:9 screen (crops about 5% at each side)"),
     FI("input", "controller_layout", pad_layout,
        "0 classic (PS2), 1 modern (L1/L2, R1/R2, Square/Select swapped); the bindings below already carry it, so change it in the F4 menu"),
+    FI("general", "check_for_updates", check_updates, "1 ask GitHub at start whether a newer release exists (nothing is downloaded)"),
     FF("analog", "deadzone", deadzone, "PCSX2 Analog Deadzone, both sticks, 0..1"),
     FF("analog", "axis_scale", axis_scale, "PCSX2 Analog Sensitivity, 0.01..2 (default 1.33)"),
     FF("analog", "button_deadzone", button_deadzone, "PCSX2 Button/Trigger Deadzone, 0..1"),
