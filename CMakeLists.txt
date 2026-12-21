@@ -51,6 +51,9 @@ set(RUNTIME_SOURCES
     runtime/src/ps2_gs_texskip.c
     runtime/src/ps2_vu.c
     runtime/src/ps2_ipu.c
+    runtime/src/ps2_mfvideo.c
+    runtime/src/ps2_movie.c
+    runtime/src/ps2_movie_hook.c
     runtime/src/ps2_kernel.c
     runtime/src/ps2_continue.c
     runtime/src/ps2_spu2.c
@@ -180,6 +183,7 @@ list(REMOVE_ITEM REPLAY_SOURCES runtime/src/ps2_main.c
                                 runtime/src/ps2_mod.c
                                 runtime/src/ps2_hook.c
                                 runtime/src/ps2_moviefill.c
+                                runtime/src/ps2_movie_hook.c
                                 runtime/src/ps2_patch.c
                                 runtime/src/ps2_params.c
                                 runtime/src/rn/rn_intent.c
@@ -209,6 +213,13 @@ target_compile_options(gsreplay PRIVATE
     -Wall -Wextra
     -Wno-unused-parameter -Wno-unused-variable -Wno-unused-but-set-variable
     $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
+
+if(WIN32)
+  # the identifiers of Media Foundation, for replacement movies (its functions
+  # are looked up while running)
+  target_link_libraries(ac5 PRIVATE ole32 uuid mfuuid)
+  target_link_libraries(gsreplay PRIVATE ole32 uuid mfuuid)
+endif()
 
 find_program(GLSLC glslc HINTS "$ENV{VULKAN_SDK}/Bin")
 if(NOT GLSLC)

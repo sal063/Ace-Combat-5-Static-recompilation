@@ -8,6 +8,7 @@
 #include "ps2_vk.h"
 #include "ps2_gfxq.h"
 #include "ps2_mod.h"
+#include "ps2_movie.h"
 #include "ps2_hook.h"
 #include "ps2_modapi.h"
 #include "ps2_vfs.h"
@@ -635,6 +636,7 @@ int main(int argc, char **argv) {
     ps2_mod_init();
     if (disc && ps2_vfs_open(disc) != 0)
         ps2_log("warning: no disc at '%s'; CDVD requests will fail", disc);
+    ps2_movie_attach();
     ps2_mod_start();
     rn_init();
     rn_dump_init();

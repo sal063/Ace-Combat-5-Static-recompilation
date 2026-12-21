@@ -62,6 +62,7 @@ typedef struct ps2_vk_state {
     int colclip;
     u32 emitter;
     int native_region;
+    u32 movie;             /* ps2_movie.h tag of a movie strip, or 0 */
 } ps2_vk_state;
 
 enum { PS2_VK_POINTS = 0, PS2_VK_LINES = 1, PS2_VK_TRIANGLES = 2 };

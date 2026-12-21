@@ -3,6 +3,7 @@
 #include "ps2_statecap.h"
 #include "ps2_capture.h"
 #include "ps2_vk.h"
+#include "ps2_movie.h"
 #include "ps2_settings.h"
 int ps2_moviefill_active(void);
 #include "ps2_ui.h"
@@ -73,6 +74,7 @@ typedef struct {
     float nsun_z;
     u32 mvbase, mblock;
     u16 mcull;
+    u32 movie;               /* ps2_movie.h tag, 0: no movie strip */
 } vk_draw;
 
 typedef struct {
@@ -3298,6 +3300,8 @@ static void native_pass(VkCommandBuffer cmd, vk_frame *fr, const vk_draw *d) {
     }
 }
 
+#include "ps2_vk_movie.inc"
+
 static void snap_sprite_rows(ps2_vk_vertex *out) {
     for (u32 i = 0; i < rep_ndraws; i++) {
         const vk_draw *d = &rep_draws[i];
@@ -4012,6 +4016,7 @@ static void ov_compose(VkCommandBuffer cmd, vk_frame *fr) {
             }
         }
     }
+    movie_shift(r->d, r->nd, (ps2_vk_vertex *)fr->ovptr, r->nv);
     k = ov_k;
     vkCmdBindVertexBuffers(cmd, 0, 1, &fr->ovbuf, &zero);
     memset(&vp, 0, sizeof vp);
@@ -4041,6 +4046,8 @@ static void ov_compose(VkCommandBuffer cmd, vk_frame *fr) {
             if (t->created && l == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
                 sets[0] = d->tex_depth ? t->dset : t->set;
         }
+        VkDescriptorSet mset = movie_set_of(d);
+        if (mset) sets[0] = mset;
         sets[1] = white_set;
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gs_layout,
                                 0, 2, sets, 0, NULL);
@@ -4091,6 +4098,7 @@ static void ov_compose(VkCommandBuffer cmd, vk_frame *fr) {
         pc.fogcol[1] = (float)((d->fogcol >> 8) & 0xFF) / 255.0f;
         pc.fogcol[2] = (float)((d->fogcol >> 16) & 0xFF) / 255.0f;
         pc.fogcol[3] = 1.0f;
+        movie_push(d, pc.tex_size, pc.img_size, &pc.flags[2], &pc.flags[0]);
         vkCmdPushConstants(cmd, gs_layout,
                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                            0, sizeof pc, &pc);
@@ -4450,6 +4458,8 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
         memcpy(fr->vptr, rep_verts, vbytes);
         if (rt_scale > 1u) snap_sprite_rows((ps2_vk_vertex *)fr->vptr);
     }
+    movie_pump(cmd);
+    if (rep_nverts) movie_shift(rep_draws, rep_ndraws, (ps2_vk_vertex *)fr->vptr, rep_nverts);
     if (mesh_ok && rep_mesh && rep_mesh->nblocks) {
         memcpy(fr->mvptr, rep_mesh->recs, (size_t)rep_mesh->nrecs * MESH_REC_BYTES);
         memcpy(fr->miptr, rep_mesh->idx, (size_t)rep_mesh->nidx * sizeof(u32));
@@ -4701,6 +4711,8 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
             else if (d->tex != 0xFFFF && d->tex < ntextures
                      && tex_set_of(d->tex))
                 set = tex_set_of(d->tex);
+            VkDescriptorSet mset = movie_set_of(d);
+            if (mset) set = mset;
         }
 
         if (!cur_fb_w) {
@@ -4811,6 +4823,7 @@ static void render_list(VkCommandBuffer cmd, vk_frame *fr) {
         pc.fogcol[2] = (float)((d->fogcol >> 16) & 0xFF) / 255.0f;
         pc.fogcol[3] = 1.0f;
         pc.mesh_block = d->native == PS2_VK_NATIVE_MESH ? d->mblock : 0u;
+        movie_push(d, pc.tex_size, pc.img_size, &pc.flags[2], &pc.flags[0]);
         if (!have_pc || memcmp(&pc, &bound_pc, sizeof pc)) {
             vkCmdPushConstants(cmd, gs_layout,
                                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -6423,6 +6436,7 @@ static void rec_one(int topology, const ps2_vk_state *st,
             && d->rt == (u16)st->rt && d->tex_rt == (u16)st->tex_rt
             && d->zrt == (u16)st->zrt
             && d->emitter == (u16)st->emitter
+            && d->movie == st->movie
             && d->tex_self == (u16)st->tex_self
             && d->tex_depth == (u16)st->tex_depth
             && d->tex_w == st->tex_w && d->tex_h == st->tex_h
@@ -6474,6 +6488,7 @@ static void rec_one(int topology, const ps2_vk_state *st,
     d->rt = (u16)st->rt;
     d->zrt = (u16)st->zrt;
     d->emitter = (u16)st->emitter;
+    d->movie = st->movie;
     d->native = rec_native_mark;
     d->tex_rt = (u16)st->tex_rt;
     d->tex_self = (u16)st->tex_self;

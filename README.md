@@ -208,6 +208,12 @@ If the game misbehaves, set `PS2_NO_MODS=1` first. That turns the whole mod laye
 
 `tests/mods` has the mods I test the mod layer with. `python tools/make_test_mods.py` adds the ones that need files from your own disc, because those can't be in the repo.
 
+## Replacement cutscenes
+
+A video of your own can be shown instead of one of the game's movies. Put it in a `movie_replacements` folder in whatever folder you start the game from, as `.mp4` or `.webm`, named after the movie: `movie00` to `movie30` (`MOVIE.PAC`), `movie_ne00` to `movie_ne02` (`MOVIE_NE.PAC`) or `brief00` to `brief31` (`BRIEF.PAC`). The log prints each movie's name as it starts, so you can find the one you want. `PS2_MOVIE_DIR` moves the folder.
+
+The video has to hold the same pictures as the original, one for one, or run at a higher frame rate. The game's sound, subtitles, timing, and skipping stay as they are. It is decoded by Windows (Media Foundation), so which codecs work depends on your Windows; on other systems the game's own picture is shown. No videos come with this project.
+
 ## Picture and sound
 
 These are in the settings menu (F4).

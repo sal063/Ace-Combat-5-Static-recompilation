@@ -33,3 +33,8 @@ tests/mods/mount_test/
 tests/mods/archive_test/
 tests/mods/bgm_test/
 tests/mods_resize/
+
+# Replacement cutscenes are the players' own files.
+movie_replacements/
+*.mp4
+*.webm
