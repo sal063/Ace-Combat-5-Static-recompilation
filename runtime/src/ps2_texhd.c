@@ -49,7 +49,19 @@ typedef struct {
     /* From the game's own pixels. */
     u8 *alpha;                        /* w x h plane, if a two-value mask */
     u8 alpha_seen, alpha_mode, alpha_value, alpha_mean, alpha_mask;
+    /* PS2_TEXHD_PANEL_FILL: the box, in original texels, and its colour. */
+    u16 panel_x, panel_y, panel_w, panel_h, panel_margin;
+    u8 panel_set, panel_ok, panel_rgba[4];
+    u8 *game_rgb;                     /* PS2_TEXHD_GAME_SHADE: w x h x 3, owned */
+    u32 alt;                          /* ps2_texhd_set_alt, or 0 */
 } asset;
+
+typedef struct {
+    int on;
+    u32 x0, y0, x1, y1;               /* in the original's texels, margin included */
+    u8 rgba[4];
+    const u8 *game_rgb;               /* PS2_TEXHD_GAME_SHADE, or NULL */
+} panel_fill;
 
 enum { ALPHA_FILE, ALPHA_PLANE, ALPHA_UNIFORM };
 
@@ -294,7 +306,100 @@ static u8 *load_rgba(const char *path, u32 *w, u32 *h) {
 
 /* All mip levels, or NULL.  Runs without the lock: only reads fields that do
  * not change while the asset is queued or being decoded. */
-static u8 *decode(const asset *a, int *mean_out, int *suspect_out) {
+/* The panel box filled with its one colour, in the ow x oh top level of the
+ * asset's window. */
+static void fill_panel(const asset *a, const panel_fill *pf, u8 *img, u32 ow, u32 oh) {
+    u32 x0 = pf->x0 > a->x ? pf->x0 - a->x : 0u, y0 = pf->y0 > a->y ? pf->y0 - a->y : 0u;
+    u32 x1 = pf->x1 - a->x < a->w ? pf->x1 - a->x : a->w;
+    u32 y1 = pf->y1 - a->y < a->h ? pf->y1 - a->y : a->h;
+    x0 = (u32)((u64)x0 * ow / a->w); x1 = (u32)((u64)x1 * ow / a->w);
+    y0 = (u32)((u64)y0 * oh / a->h); y1 = (u32)((u64)y1 * oh / a->h);
+    for (u32 y = y0; y < y1 && y < oh; y++)
+        for (u32 x = x0; x < x1 && x < ow; x++)
+            memcpy(img + ((size_t)y * ow + x) * 4u, pf->rgba, 4);
+}
+
+/* w x h x 3 floats softened over 3x3 texels, the edges clamped. */
+static void soften(const float *src, float *dst, u32 w, u32 h) {
+    for (u32 y = 0; y < h; y++)
+        for (u32 x = 0; x < w; x++)
+            for (int c = 0; c < 3; c++) {
+                float s = 0.0f;
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dx = -1; dx <= 1; dx++) {
+                        s32 yy = (s32)y + dy, xx = (s32)x + dx;
+                        if (yy < 0) yy = 0;
+                        if (yy >= (s32)h) yy = (s32)h - 1;
+                        if (xx < 0) xx = 0;
+                        if (xx >= (s32)w) xx = (s32)w - 1;
+                        s += src[((size_t)yy * w + (u32)xx) * 3u + (u32)c];
+                    }
+                dst[((size_t)y * w + x) * 3u + (u32)c] = s / 9.0f;
+            }
+}
+
+/* One colour channel of a w x h x 3 plane, bilinear between texel centres, at
+ * the centre of pixel x,y of an ow x oh picture. */
+static float sample3(const float *p, u32 w, u32 h, u32 ow, u32 oh, u32 x, u32 y, int c) {
+    float u = ((float)x + 0.5f) * (float)w / (float)ow - 0.5f;
+    float v = ((float)y + 0.5f) * (float)h / (float)oh - 0.5f;
+    if (u < 0.0f) u = 0.0f;
+    if (v < 0.0f) v = 0.0f;
+    u32 x0 = (u32)u, y0 = (u32)v;
+    if (x0 >= w) x0 = w - 1u;
+    if (y0 >= h) y0 = h - 1u;
+    u32 x1 = x0 + 1u < w ? x0 + 1u : x0, y1 = y0 + 1u < h ? y0 + 1u : y0;
+    float fx = u - (float)x0, fy = v - (float)y0;
+    if (fx > 1.0f) fx = 1.0f;
+    if (fy > 1.0f) fy = 1.0f;
+    float t = p[((size_t)y0 * w + x0) * 3u + (u32)c] * (1.0f - fx)
+            + p[((size_t)y0 * w + x1) * 3u + (u32)c] * fx;
+    float b = p[((size_t)y1 * w + x0) * 3u + (u32)c] * (1.0f - fx)
+            + p[((size_t)y1 * w + x1) * 3u + (u32)c] * fx;
+    return t * (1.0f - fy) + b * fy;
+}
+
+/* PS2_TEXHD_GAME_SHADE: each colour channel of the ow x oh picture scaled by
+ * the game's softened value over the file's own, both at the game's w x h, so
+ * the broad light, shadow, and colour are the game's and only the detail finer
+ * than its texels is the file's.  The scale is kept within 1/4..4. */
+static void game_shade(const asset *a, const u8 *game, u8 *img, u32 ow, u32 oh) {
+    const u32 w = a->w, h = a->h;
+    if (!w || !h || ow < w || oh < h) return;
+    size_t n = (size_t)w * h * 3u;
+    float *g = (float *)malloc(n * sizeof(float) * 4u);
+    if (!g) return;
+    float *gs = g + n, *f = gs + n, *fs = f + n;
+    for (size_t i = 0; i < n; i++) g[i] = (float)game[i];
+    for (u32 y = 0; y < h; y++)
+        for (u32 x = 0; x < w; x++) {
+            u32 px0 = (u32)((u64)x * ow / w), px1 = (u32)((u64)(x + 1u) * ow / w);
+            u32 py0 = (u32)((u64)y * oh / h), py1 = (u32)((u64)(y + 1u) * oh / h);
+            float s[3] = { 0.0f, 0.0f, 0.0f };
+            u32 cnt = 0;
+            for (u32 yy = py0; yy < py1; yy++)
+                for (u32 xx = px0; xx < px1; xx++, cnt++)
+                    for (int c = 0; c < 3; c++) s[c] += img[((size_t)yy * ow + xx) * 4u + (u32)c];
+            for (int c = 0; c < 3; c++)
+                f[((size_t)y * w + x) * 3u + (u32)c] = cnt ? s[c] / (float)cnt : 0.0f;
+        }
+    soften(g, gs, w, h);
+    soften(f, fs, w, h);
+    for (u32 y = 0; y < oh; y++)
+        for (u32 x = 0; x < ow; x++)
+            for (int c = 0; c < 3; c++) {
+                float k = (sample3(gs, w, h, ow, oh, x, y, c) + 6.0f)
+                        / (sample3(fs, w, h, ow, oh, x, y, c) + 6.0f);
+                if (k < 0.25f) k = 0.25f;
+                if (k > 4.0f) k = 4.0f;
+                u8 *p = img + ((size_t)y * ow + x) * 4u + (u32)c;
+                float v = (float)*p * k + 0.5f;
+                *p = (u8)(v > 255.0f ? 255.0f : v);
+            }
+    free(g);
+}
+
+static u8 *decode(const asset *a, const panel_fill *pf, int *mean_out, int *suspect_out) {
     u32 cx, cy, cw, ch, halvings, ow, oh;
     u32 fw = 0, fh = 0;
     u8 *file = load_rgba(a->path, &fw, &fh);
@@ -347,6 +452,8 @@ static u8 *decode(const asset *a, int *mean_out, int *suspect_out) {
         for (size_t i = 0; i < (size_t)ow * oh; i++) sum += top[i * 4u + 3u];
         *mean_out = (int)(sum / ((size_t)ow * oh));
     }
+    if (pf->on) fill_panel(a, pf, top, ow, oh);
+    if (pf->game_rgb) game_shade(a, pf->game_rgb, top, ow, oh);
     out = (u8 *)malloc(a->bytes);
     if (!out) goto done;
     memcpy(out, top, (size_t)ow * oh * 4u);
@@ -411,6 +518,7 @@ static void free_slot_locked(u32 i) {
     for (s32 *p = &heads[a->bucket]; *p >= 0; p = &assets[*p].next_hash)
         if (*p == (s32)i) { *p = a->next_hash; break; }
     free(a->alpha);
+    free(a->game_rgb);
     SDL_free(a->path);
     u16 gen = (u16)(a->gen + 1u);
     memset(a, 0, sizeof *a);
@@ -437,10 +545,20 @@ static void unlink_job_locked(s32 *head, s32 *tail, u32 i) {
 static void decode_one_locked(u32 i) {
     asset *a = &assets[i];
     a->state = ST_DECODING;
-    pthread_mutex_unlock(&lock);
     u64 t0 = SDL_GetTicksNS();
     int file_mean = -1, suspect = 0;
-    u8 *px = decode(a, &file_mean, &suspect);
+    panel_fill pf = { 0, 0, 0, 0, 0, { 0, 0, 0, 0 }, NULL };
+    if (a->flags & PS2_TEXHD_GAME_SHADE) pf.game_rgb = a->game_rgb;
+    if ((a->flags & PS2_TEXHD_PANEL_FILL) && a->panel_ok) {
+        pf.on = 1;
+        pf.x0 = a->panel_x > a->panel_margin ? (u32)a->panel_x - a->panel_margin : 0u;
+        pf.y0 = a->panel_y > a->panel_margin ? (u32)a->panel_y - a->panel_margin : 0u;
+        pf.x1 = (u32)a->panel_x + a->panel_w + a->panel_margin;
+        pf.y1 = (u32)a->panel_y + a->panel_h + a->panel_margin;
+        memcpy(pf.rgba, a->panel_rgba, 4);
+    }
+    pthread_mutex_unlock(&lock);
+    u8 *px = decode(a, &pf, &file_mean, &suspect);
     double ms = (double)(SDL_GetTicksNS() - t0) / 1e6;
     pthread_mutex_lock(&lock);
     st.decode_ms += ms;
@@ -615,11 +733,22 @@ out:
     return ref;
 }
 
+static void set_original_locked(asset *a, const u8 *rgba, u32 w, u32 h);
+
 void ps2_texhd_set_original(u32 ref, const u8 *rgba, u32 w, u32 h) {
     if (!ref || !rgba) return;
     pthread_mutex_lock(&lock);
     asset *a = asset_of(ref);
     if (a) {
+        set_original_locked(a, rgba, w, h);
+        asset *b = a->alt ? asset_of(a->alt) : NULL;
+        if (b && b != a) set_original_locked(b, rgba, w, h);
+    }
+    pthread_mutex_unlock(&lock);
+}
+
+static void set_original_locked(asset *a, const u8 *rgba, u32 w, u32 h) {
+    {
         if (!a->alpha_seen && a->w == w && a->h == h) {
             size_t n = (size_t)w * h;
             u64 sum = 0;
@@ -646,6 +775,58 @@ void ps2_texhd_set_original(u32 ref, const u8 *rgba, u32 w, u32 h) {
             if (a->alpha_mode != ALPHA_FILE) st.alpha_kept++;
             a->alpha_seen = 1;
         }
+        if ((a->flags & PS2_TEXHD_GAME_SHADE) && !a->game_rgb && a->w == w && a->h == h) {
+            a->game_rgb = (u8 *)malloc((size_t)w * h * 3u);
+            if (a->game_rgb)
+                for (size_t i = 0; i < (size_t)w * h; i++)
+                    memcpy(a->game_rgb + i * 3u, rgba + i * 4u, 3);
+        }
+        if (a->panel_set && !a->panel_ok && a->w == w && a->h == h
+            && a->panel_x >= a->x && a->panel_y >= a->y
+            && a->panel_x + a->panel_w <= a->x + w && a->panel_y + a->panel_h <= a->y + h) {
+            u32 sum[4] = { 0, 0, 0, 0 }, n = (u32)a->panel_w * a->panel_h;
+            for (u32 y = 0; y < a->panel_h; y++)
+                for (u32 x = 0; x < a->panel_w; x++) {
+                    const u8 *p = rgba + ((size_t)(a->panel_y - a->y + y) * w
+                                          + (a->panel_x - a->x + x)) * 4u;
+                    for (int c = 0; c < 4; c++) sum[c] += p[c];
+                }
+            for (int c = 0; c < 4; c++) a->panel_rgba[c] = (u8)((sum[c] + n / 2u) / n);
+            a->panel_ok = 1;
+            ps2_log("texhd: panel %u,%u %ux%u in '%s' drawn flat in the game's own colour "
+                    "%u,%u,%u alpha %u, %u texels round it too", a->panel_x, a->panel_y,
+                    a->panel_w, a->panel_h, a->path, a->panel_rgba[0], a->panel_rgba[1],
+                    a->panel_rgba[2], a->panel_rgba[3], a->panel_margin);
+        }
+    }
+}
+
+void ps2_texhd_set_alt(u32 ref, u32 alt) {
+    if (!ref || ref == alt) return;
+    pthread_mutex_lock(&lock);
+    asset *a = asset_of(ref);
+    if (a) a->alt = alt;
+    pthread_mutex_unlock(&lock);
+}
+
+u32 ps2_texhd_alt(u32 ref) {
+    if (!ref) return 0;
+    pthread_mutex_lock(&lock);
+    const asset *a = asset_of(ref);
+    u32 alt = a ? a->alt : 0u;
+    pthread_mutex_unlock(&lock);
+    return alt;
+}
+
+void ps2_texhd_set_panel(u32 ref, u32 x, u32 y, u32 w, u32 h, u32 margin) {
+    if (!ref || !w || !h) return;
+    pthread_mutex_lock(&lock);
+    asset *a = asset_of(ref);
+    if (a && (a->flags & PS2_TEXHD_PANEL_FILL) && !a->panel_set) {
+        a->panel_x = (u16)x; a->panel_y = (u16)y;
+        a->panel_w = (u16)w; a->panel_h = (u16)h;
+        a->panel_margin = (u16)margin;
+        a->panel_set = 1;
     }
     pthread_mutex_unlock(&lock);
 }
@@ -831,14 +1012,15 @@ void ps2_texhd_report(void) {
             s.decode_ms_max);
 }
 
-u32 ps2_texhd_retire(int (*keep)(u64 file, void *ctx), void *ctx,
-                     double *mb_out) {
+static u32 retire_where(int (*keep)(u64 file, void *ctx), void *ctx,
+                        u32 flag_mask, u32 flag_value, double *mb_out) {
     u32 n = 0;
     size_t gone = 0;
     pthread_mutex_lock(&lock);
     for (u32 i = 0; i < nassets; i++) {
         asset *a = &assets[i];
-        if (a->state == ST_FREE || a->dead || (keep && keep(a->file, ctx)))
+        if (a->state == ST_FREE || a->dead || (keep && keep(a->file, ctx))
+            || (a->flags & flag_mask) != flag_value)
             continue;
         switch (a->state) {
         case ST_QUEUED:
@@ -883,6 +1065,15 @@ u32 ps2_texhd_retire(int (*keep)(u64 file, void *ctx), void *ctx,
     pthread_mutex_unlock(&lock);
     if (mb_out) *mb_out = (double)gone / 1048576.0;
     return n;
+}
+
+u32 ps2_texhd_retire(int (*keep)(u64 file, void *ctx), void *ctx,
+                     double *mb_out) {
+    return retire_where(keep, ctx, 0u, 0u, mb_out);
+}
+
+u32 ps2_texhd_retire_flags(u32 mask, u32 value, double *mb_out) {
+    return retire_where(NULL, NULL, mask, value, mb_out);
 }
 
 void ps2_texhd_tag_stats(u32 tag, ps2_texhd_tag_status *out) {

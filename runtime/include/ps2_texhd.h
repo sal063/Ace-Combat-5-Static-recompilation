@@ -42,6 +42,9 @@ u32 ps2_texhd_pressure_mb(void);
 #define PS2_TEXHD_FULL_ALPHA 4u   /* alpha 0..255 (else PS2's, 128 opaque) ... */
 #define PS2_TEXHD_ALPHA_FIXED 8u  /* ...as stated; else found from the pixels,
                                      with FULL_ALPHA where they do not tell */
+#define PS2_TEXHD_PANEL_FILL 16u  /* one box drawn flat: ps2_texhd_set_panel */
+#define PS2_TEXHD_GAME_SHADE 32u  /* the file's fine detail on the game's own
+                                     light and colour (ground tiles) */
 
 /* Which alpha convention RGBA pixels look like: 1 full 0..255, 0 PS2's
  * (128 opaque), `fallback` where they do not tell.  More texels in 129..254
@@ -68,6 +71,9 @@ u32 ps2_texhd_ref(u64 file, const char *path, u32 tag, u32 png_w, u32 png_h,
  * MB among them. */
 u32 ps2_texhd_retire(int (*keep)(u64 file, void *ctx), void *ctx,
                      double *mb_out);
+/* The same for every asset whose flags, masked, equal `value`: those a changed
+ * setting will not ask for again, so they do not hold GPU slots meanwhile. */
+u32 ps2_texhd_retire_flags(u32 mask, u32 value, double *mb_out);
 
 /* Per pack (tag): files whose alpha looked far from the original's, files
  * whose alpha suggests the other convention. */
@@ -77,8 +83,25 @@ void ps2_texhd_tag_stats(u32 tag, ps2_texhd_tag_status *out);
 /* The game's own pixels for `ref` (the w x h window, alpha already doubled),
  * given before the first use.  If their alpha is only ever 128 or 255 it is a
  * mask (the water mask of terrain, or plain opaque) that later draws test, so
- * the replacement keeps that alpha, scaled up, in place of the file's. */
+ * the replacement keeps that alpha, scaled up, in place of the file's.  With
+ * PS2_TEXHD_GAME_SHADE their colours are kept too: the loaded file is evened
+ * out to the game's light, shadow, and colour at the game's resolution (both
+ * softened over 3x3 texels), keeping only the file's finer detail. */
 void ps2_texhd_set_original(u32 ref, const u8 *rgba, u32 w, u32 h);
+
+/* For a reference made with PS2_TEXHD_PANEL_FILL: the box x,y,w,h, in original
+ * texels, that the game stretches over a large area in thin strips.  When it
+ * loads, the box and `margin` texels round it are filled with one colour, the
+ * average of the game's own texels in the box (from ps2_texhd_set_original),
+ * so filtering at the strips' edges never reads the transparent texels a pack
+ * leaves round it.  Without the game's texels the file is used as it is. */
+void ps2_texhd_set_panel(u32 ref, u32 x, u32 y, u32 w, u32 h, u32 margin);
+
+/* A second version of `ref`'s file for some draws to use instead (the panel
+ * box drawn flat, for wide draws only): `alt` is given the game's pixels with
+ * `ref` and loaded whenever `ref` is used.  ps2_texhd_alt gives it, or 0. */
+void ps2_texhd_set_alt(u32 ref, u32 alt);
+u32 ps2_texhd_alt(u32 ref);
 
 /* Once per rendered frame. */
 void ps2_texhd_new_frame(void);

@@ -1128,6 +1128,28 @@ void tab_textures() {
         help("Uses the packs in the texture_replacements folder: PNG files named the way "
              "PCSX2 names texture packs, including larger (HD) ones, and ground tiles. "
              "A change shows as the game reloads each texture.");
+        {
+            const char *modes[] = { "As the pack made it", "Flat", "Flat on the pause menu only" };
+            int sel = ps2_cfg.texture_panel_fix < 0 ? 0
+                      : ps2_cfg.texture_panel_fix > 2 ? 2 : ps2_cfg.texture_panel_fix;
+            if (ImGui::Combo("Pause-menu and radar shade", &sel, modes, 3)) {
+                ps2_cfg.texture_panel_fix = sel;
+                changed(0);
+            }
+            help("The shaded background behind the pause menu and the radar, with an HD pack. "
+                 "Flat: one even shade in the game's own colour, as the original looks. "
+                 "As the pack made it: some packs show a grid of lines there. Flat on the "
+                 "pause menu only: the pause menu is flat and the radar keeps the pack's look "
+                 "(told apart by how wide each draw is).");
+        }
+        bool shade = ps2_cfg.texture_ground_shade != 0;
+        if (ImGui::Checkbox("Keep the game's shading on ground tiles", &shade)) {
+            ps2_cfg.texture_ground_shade = shade;
+            changed(0);
+        }
+        help("On: a ground pack's tiles keep the game's own light, shadow, and colours "
+             "(lit slopes, mission colouring), with only the pack's finer detail added. "
+             "Off: the pack's tiles as they were made. Ground reloads when switched.");
         ImGui::Text("%u files, %u seen in game (%u larger)", rep.files, rep.matched,
                     rep.larger);
         if (rep.terrain_files)

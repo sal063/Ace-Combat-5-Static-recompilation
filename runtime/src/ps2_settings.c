@@ -245,6 +245,8 @@ void ps2_settings_defaults(ps2_settings *s) {
     s->texture_max_scale = 4;
     s->record_seen_textures = 0;
     s->texture_pack_autoscan = 0;
+    s->texture_panel_fix = 1;
+    s->texture_ground_shade = 1;
     s->window_mode = PS2_WIN_WINDOWED;
     s->fullscreen_type = PS2_WIN_BORDERLESS;
     s->window_w = 1280;
@@ -314,6 +316,8 @@ static void sanitize(ps2_settings *s) {
     s->texture_max_scale = clampi(s->texture_max_scale, 1, 4);
     s->record_seen_textures = clampi(s->record_seen_textures, 0, 1);
     s->texture_pack_autoscan = clampi(s->texture_pack_autoscan, 0, 1);
+    s->texture_panel_fix = clampi(s->texture_panel_fix, 0, 2);
+    s->texture_ground_shade = clampi(s->texture_ground_shade, 0, 1);
     s->debug_views = s->debug_views != 0;
     s->window_mode = clampi(s->window_mode, 0, 2);
     if (s->fullscreen_type != PS2_WIN_EXCLUSIVE) s->fullscreen_type = PS2_WIN_BORDERLESS;
@@ -399,6 +403,10 @@ static const cfg_field fields[] = {
        "1 list every replacement name the game uses in texture_replacements/_index"),
     FI("graphics", "texture_pack_autoscan", texture_pack_autoscan,
        "1 look for added, removed, or changed pack files every few seconds"),
+    FI("graphics", "texture_panel_fix", texture_panel_fix,
+       "pack's pause-menu and radar shade: 0 as the pack made it, 1 flat, 2 flat on the pause menu only"),
+    FI("graphics", "texture_ground_shade", texture_ground_shade,
+       "1 ground-pack tiles keep the game's own light, shadow, and colour, 0 as the pack made them"),
     FI("display", "window_mode", window_mode, "0 windowed, 1 borderless fullscreen, 2 exclusive fullscreen"),
     FI("display", "fullscreen_type", fullscreen_type, "what F11 enters: 1 borderless, 2 exclusive"),
     FI("display", "window_width", window_w, "windowed size in pixels"),

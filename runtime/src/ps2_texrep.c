@@ -1160,7 +1160,7 @@ int ps2_texpack_autoscan(void) {
 
 int ps2_texrep_poll(unsigned long long field) {
     static u64 next_auto;
-    static int last_record = -1, last_auto = -1;
+    static int last_record = -1, last_auto = -1, last_panel = -1, last_shade = -1;
     int swapped = 0;
     char clock[16];
     ps2_texseen_poll(field);
@@ -1168,6 +1168,39 @@ int ps2_texrep_poll(unsigned long long field) {
     field_now = field;
     scan_locked();
     cycle_locked(field);
+    int panel = ps2_cfg.texture_panel_fix;
+    if (panel != last_panel) {
+        /* The GS asks for every name again, and the panel's texture comes back
+         * as a separate asset with or without the fill. */
+        if (last_panel >= 0) {
+            clock_now(clock, sizeof clock);
+            u32 n = panel ? 0u
+                : ps2_texhd_retire_flags(PS2_TEXHD_PANEL_FILL, PS2_TEXHD_PANEL_FILL, NULL);
+            ps2_log("texpack: at %s, field %llu: pause-menu and radar shade: %s (%u flat "
+                    "versions released)", clock, field,
+                    panel == 2 ? "flat on the pause menu, the pack's on the radar"
+                    : panel ? "flat" : "as the pack made it", n);
+            swapped = 1;
+        }
+        last_panel = panel;
+    }
+    int shade = ps2_cfg.texture_ground_shade != 0;
+    if (shade != last_shade) {
+        if (last_shade >= 0) {
+            clock_now(clock, sizeof clock);
+            /* Ground tiles (PS2_TEXHD_GAME_ALPHA) made for the other setting. */
+            double mb = 0.0;
+            u32 n = ps2_texhd_retire_flags(PS2_TEXHD_GAME_ALPHA | PS2_TEXHD_GAME_SHADE,
+                                           shade ? PS2_TEXHD_GAME_ALPHA
+                                                 : PS2_TEXHD_GAME_ALPHA | PS2_TEXHD_GAME_SHADE,
+                                           &mb);
+            ps2_log("texpack: at %s, field %llu: the game's shading on ground tiles %s (%u "
+                    "ground tiles of the other setting released, %.0f MB)",
+                    clock, field, shade ? "on" : "off", n, mb);
+            swapped = 1;
+        }
+        last_shade = shade;
+    }
     int autoscan = ps2_texpack_autoscan();
     if (autoscan != last_auto) {
         if (last_auto >= 0 || autoscan) {
@@ -1591,6 +1624,29 @@ u32 ps2_texrep_apply_same(int id, u32 full_w, u32 full_h,
     return applied;
 }
 
+/* Shaded panels the game draws by stretching a small box of a texture over a
+ * large area in thin strips: the pause menu's and the radar's background.  A
+ * pack that upscaled the box with transparent texels round it shows the strips'
+ * edges as a grid of lines; ps2_texhd_set_panel draws the box flat instead.
+ * A texture is known by its pack name's hashes; the box is in its texels. */
+static const struct {
+    u64 tex_hash, clut_hash;
+    u32 bits, full_w, full_h, x, y, w, h, margin;
+} panels[] = {
+    { 0x3E8F6EC4D213C29Bull, 0x3F77326B1A5CB26Aull, 0x2214u, 256u, 256u,
+      160u, 52u, 4u, 10u, 3u },        /* HUD sheet: pause menu and radar shade */
+};
+
+static int panel_of(const entry *en, u32 full_w, u32 full_h) {
+    if (ps2_cfg.texture_panel_fix <= 0) return -1;
+    for (int i = 0; i < (int)(sizeof panels / sizeof panels[0]); i++)
+        if (en->name.tex_hash == panels[i].tex_hash && en->name.has_clut
+            && en->name.clut_hash == panels[i].clut_hash && en->name.bits == panels[i].bits
+            && full_w == panels[i].full_w && full_h == panels[i].full_h)
+            return i;
+    return -1;
+}
+
 u32 ps2_texrep_ref(int id, u32 full_w, u32 full_h, u32 x, u32 y, u32 w, u32 h,
                    int region, u64 palette) {
     u32 ref = 0;
@@ -1607,10 +1663,25 @@ u32 ps2_texrep_ref(int id, u32 full_w, u32 full_h, u32 x, u32 y, u32 w, u32 h,
          * drawn with several palettes, each with its own water mask. */
         if (id >= TERRAIN_ID) {
             flags |= PS2_TEXHD_GAME_ALPHA;
+            if (ps2_cfg.texture_ground_shade) flags |= PS2_TEXHD_GAME_SHADE;
             variant = (u32)(palette ^ (palette >> 32));
         }
+        int panel = id < TERRAIN_ID ? panel_of(en, full_w, full_h) : -1;
+        /* 1: flat everywhere.  2: the pack's file for most draws, and a flat
+         * version beside it that the renderer gives wide draws only. */
+        const int both = panel >= 0 && ps2_cfg.texture_panel_fix == 2;
+        if (panel >= 0 && !both) flags |= PS2_TEXHD_PANEL_FILL;
         ref = ps2_texhd_ref(en->key, en->path, cur->packs[en->pack].tag, en->w, en->h,
                             full_w, full_h, x, y, w, h, flags, variant);
+        u32 fill = both && ref
+            ? ps2_texhd_ref(en->key, en->path, cur->packs[en->pack].tag, en->w, en->h,
+                            full_w, full_h, x, y, w, h, flags | PS2_TEXHD_PANEL_FILL,
+                            variant)
+            : (panel >= 0 ? ref : 0u);
+        if (fill)
+            ps2_texhd_set_panel(fill, panels[panel].x, panels[panel].y, panels[panel].w,
+                                panels[panel].h, panels[panel].margin);
+        if (both && fill) ps2_texhd_set_alt(ref, fill);
     }
     pthread_mutex_unlock(&lock);
     return ref;

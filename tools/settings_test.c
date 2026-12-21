@@ -351,6 +351,27 @@ int main(void) {
               "texture pack options were not clamped (%d, %d)", ps2_cfg.record_seen_textures,
               ps2_cfg.texture_pack_autoscan);
     }
+    {
+        ps2_settings d;
+        ps2_settings_defaults(&d);
+        CHECK(d.texture_panel_fix == 1 && d.texture_ground_shade == 1,
+              "the flat panel shade or the ground shading is not on by default");
+        ps2_settings_defaults(&ps2_cfg);
+        ps2_cfg.texture_panel_fix = 0;
+        ps2_cfg.texture_ground_shade = 0;
+        ps2_settings_save();
+        ps2_settings_defaults(&ps2_cfg);
+        ps2_settings_load();
+        CHECK(ps2_cfg.texture_panel_fix == 0 && ps2_cfg.texture_ground_shade == 0,
+              "texture_panel_fix or texture_ground_shade did not survive a save and load");
+        FILE *f = fopen(ps2_settings_path(), "w");
+        fprintf(f, "[graphics]\ntexture_panel_fix = 5\ntexture_ground_shade = -3\n");
+        fclose(f);
+        ps2_settings_load();
+        CHECK(ps2_cfg.texture_panel_fix == 2 && ps2_cfg.texture_ground_shade == 0,
+              "texture options were not clamped (%d, %d)", ps2_cfg.texture_panel_fix,
+              ps2_cfg.texture_ground_shade);
+    }
 
     printf("settings test: %s\n", fails ? "FAILED" : "all checks passed");
     return fails ? 1 : 0;
