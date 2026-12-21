@@ -341,9 +341,9 @@ void resolution_controls() {
         if (ps2_cfg.window_mode != PS2_WIN_WINDOWED) ps2_cfg.fullscreen_type = ps2_cfg.window_mode;
         changed(PS2_CFG_WINDOW);
     }
-    help("Borderless covers the screen at the desktop resolution and switches instantly. "
-         "Exclusive changes the display mode itself. F11 or Alt+Enter toggles fullscreen "
-         "using whichever of the two you last picked.");
+    help("Borderless: covers the screen at the desktop resolution and switches instantly.\n"
+         "Exclusive: changes the display mode itself.\n"
+         "F11 or Alt+Enter toggles fullscreen using whichever of the two you last picked.");
 
     if (ps2_cfg.window_mode == PS2_WIN_WINDOWED) {
         char preview[48];
@@ -408,9 +408,10 @@ const char *const ASPECTS[] = {
 
 void aspect_controls() {
     if (ImGui::Combo("Aspect ratio", &ps2_cfg.aspect, ASPECTS, 5)) changed(0);
-    help("The shape of the picture inside the window. Auto keeps the PS2's 4:3 picture "
-         "undistorted and becomes 16:9 when the widescreen patch is on. Stretch fills the "
-         "window whatever its shape, which is how the runtime always behaved.");
+    help("The shape of the picture inside the window.\n"
+         "Stretch: fills the window whatever its shape, which is how the runtime always behaved.\n"
+         "Auto: keeps the PS2's 4:3 picture undistorted, and becomes 16:9 when the widescreen patch is on.\n"
+         "4:3, 16:9, Custom: that shape, with borders where the window differs.");
     env_note("PS2_ASPECT", "overrides the aspect ratio");
     if (ps2_cfg.aspect == PS2_ASPECT_CUSTOM
         && ImGui::SliderFloat("Custom ratio", &ps2_cfg.aspect_custom, 1.0f, 3.0f, "%.3f : 1"))
@@ -579,8 +580,9 @@ void layout_control() {
         ps2_settings_set_pad_layout(&ps2_cfg, layout);
         changed(0);
     }
-    help("Classic keeps the PS2 layout. Modern swaps L1 with L2, R1 with R2, and "
-         "Square with Select. The game's own button prompts keep the PS2 names.");
+    help("Classic: keeps the PS2 layout.\n"
+         "Modern: swaps L1 with L2, R1 with R2, and Square with Select.\n"
+         "The game's own button prompts keep the PS2 names.");
 }
 
 void fxaa_control() {
@@ -593,8 +595,9 @@ void fxaa_control() {
 void continue_control() {
     bool cont = ps2_cfg.auto_continue != 0;
     if (ImGui::Checkbox("Continue from the latest save", &cont)) { ps2_cfg.auto_continue = cont; changed(0); }
-    help("Loads the file you last saved or loaded when the game starts, so Campaign shows "
-         "Continue. Takes effect at the next start. Off: as the original, load a file yourself.");
+    help("On: loads the file you last saved or loaded when the game starts, so Campaign shows Continue.\n"
+         "Off: as the original, load a file yourself.\n"
+         "Takes effect at the next start.");
 }
 
 void fps_control() {
@@ -610,11 +613,9 @@ void mouse_flight_control() {
 void audio_output_control() {
     static const char *const OUTPUTS[] = { "Stereo", "5.1 surround (upmix)" };
     if (ImGui::Combo("Speakers", &ps2_cfg.audio_output, OUTPUTS, 2)) changed(0);
-    help("The game mixes its sound in stereo. 5.1 surround spreads that mix over five speakers "
-         "and a subwoofer: sound the game puts in the middle comes from the centre speaker, sound "
-         "it sends out of phase from the rear speakers, and echo and other wide sound from the "
-         "front and rear pairs together. It needs Windows set up for 5.1 or 7.1 speakers; with "
-         "stereo speakers or headphones the sound stays stereo. Adds about 21 ms of delay. "
+    help("The game mixes its sound in stereo.\n"
+         "Stereo: that mix, unchanged.\n"
+         "5.1 surround: spreads it over five speakers and a subwoofer. Sound the game puts in the middle comes from the centre speaker, sound it sends out of phase from the rear speakers, and echo and other wide sound from the front and rear pairs together. Needs Windows set up for 5.1 or 7.1 speakers; with stereo speakers or headphones the sound stays stereo. Adds about 21 ms of delay.\n"
          "Changes at once.");
     ImGui::TextDisabled("Now: %s", ps2_audio_output_status());
 }
@@ -792,9 +793,11 @@ void tab_display() {
         "Nearest - blocky, exact pixels", "Bilinear - smooth", "Sharp bilinear - crisp, even pixels",
     };
     if (ImGui::Combo("Scaling filter", &ps2_cfg.scale_filter, SCALE, 3)) gfx_changed(0);
-    help("How the rendered picture is resized to the window. Sharp bilinear keeps pixels crisp "
-         "at any size without the uneven pixel widths of Nearest. A picture drawn larger than "
-         "the window is averaged down with any filter except Nearest.");
+    help("How the rendered picture is resized to the window.\n"
+         "Nearest: exact pixels, though their widths can be uneven.\n"
+         "Bilinear: smooth.\n"
+         "Sharp bilinear: crisp, even pixels at any size.\n"
+         "A picture drawn larger than the window is averaged down with any filter except Nearest.");
 
     ImGui::SeparatorText("Presentation");
     present_controls(true);
@@ -802,7 +805,8 @@ void tab_display() {
     ImGui::SeparatorText("Interface");
     bool g169 = ps2_cfg.game_169 != 0;
     if (ImGui::Checkbox("Set native 16:9 on game by default", &g169)) { ps2_cfg.game_169 = g169; changed(0); }
-    help("Keeps the game's own screen setting on 16:9. Off: the game's options menu decides.");
+    help("On: keeps the game's own screen setting on 16:9.\n"
+         "Off: the game's options menu decides.");
     bool fill = ps2_cfg.movie_fill != 0;
     if (ImGui::Checkbox("Cutscenes fill the screen", &fill)) { ps2_cfg.movie_fill = fill; changed(0); }
     help("Removes the black bar under story cutscenes. About 5% is cropped at each side.");
@@ -879,8 +883,9 @@ void tab_rendering() {
     ImGui::SeparatorText("Frames");
     bool di = ps2_cfg.deinterlace != 0;
     if (ImGui::Checkbox("Deinterlace", &di)) { ps2_cfg.deinterlace = di; gfx_changed(0); }
-    help("The game draws alternate lines each field, as an interlaced TV expects. On weaves "
-         "the two back into one steady frame; off shows the raw fields, which bob by a line.");
+    help("The game draws alternate lines each field, as an interlaced TV expects.\n"
+         "On: weaves the two back into one steady frame.\n"
+         "Off: shows the raw fields, which bob by a line.");
 }
 
 void tab_post() {
@@ -891,10 +896,10 @@ void tab_post() {
          "scaling 640x448 up to a large window.");
     static const char *const DEBAND[3] = { "Off", "Normal", "Strong" };
     if (ImGui::Combo("Debanding", &ps2_cfg.deband, DEBAND, 3)) changed(0);
-    help("Smooths the faint stripes in skies and haze, which come from the picture's 8-bit "
-         "colour. A pixel moves only a few colour levels, and only where its surroundings are "
-         "nearly the same colour, so the HUD and texture detail stay as they are. Strong "
-         "reaches further and may flatten very faint detail.");
+    help("Smooths the faint stripes in skies and haze, which come from the picture's 8-bit colour. A pixel moves only a few colour levels, and only where its surroundings are nearly the same colour, so the HUD and texture detail stay as they are.\n"
+         "Off: no smoothing.\n"
+         "Normal: the usual reach.\n"
+         "Strong: reaches further and may flatten very faint detail.");
     ao_controls();
 
     ImGui::SeparatorText("Colour");
@@ -929,10 +934,9 @@ void tab_keyboard() {
     ImGui::SeparatorText("Map zoom (Square)");
     bool mz = ps2_cfg.map_zoom_cycle != 0;
     if (ImGui::Checkbox("Square steps the map zoom", &mz)) { ps2_cfg.map_zoom_cycle = mz; changed(0); }
-    help("On a PS2 pad the map's zoom follows how hard Square is pressed, which a keyboard or "
-         "modern pad cannot do. With this on, each press of Square steps the map through "
-         "standard (Square not pressed), medium, and big, and holds that size until the next "
-         "press. Off: Square is a plain button, as before.");
+    help("On a PS2 pad the map's zoom follows how hard Square is pressed, which a keyboard or modern pad cannot do.\n"
+         "On: each press of Square steps the map through standard (Square not pressed), medium, and big, and holds that size until the next press.\n"
+         "Off: Square is a plain button, as before.");
     if (ImGui::SliderInt("Medium", &ps2_cfg.map_zoom[0], 1, 255)) changed(0);
     if (ImGui::SliderInt("Big", &ps2_cfg.map_zoom[1], 1, 255)) changed(0);
     help("The Square pressure held for each size, 1 (lightest) to 255 (full). Adjust them if a "
@@ -957,8 +961,8 @@ void tab_keyboard() {
                          &ps2_cfg.mouse_return_pitch, &ps2_cfg.mouse_centering_y);
     bool mi = ps2_cfg.mouse_invert != 0;
     if (ImGui::Checkbox("Invert mouse pitch", &mi)) { ps2_cfg.mouse_invert = mi; changed(0); }
-    help("On: pulling the mouse towards you raises the nose, as a flight stick does. Off: "
-         "pushing the mouse away raises the nose.");
+    help("On: pulling the mouse towards you raises the nose, as a flight stick does.\n"
+         "Off: pushing the mouse away raises the nose.");
     ImGui::EndDisabled();
 
     ImGui::SeparatorText("Key bindings");
@@ -1261,20 +1265,19 @@ void tab_textures() {
                 ps2_cfg.texture_panel_fix = sel;
                 changed(0);
             }
-            help("The shaded background behind the pause menu and the radar, with an HD pack. "
-                 "Flat: one even shade in the game's own colour, as the original looks. "
-                 "As the pack made it: some packs show a grid of lines there. Flat on the "
-                 "pause menu only: the pause menu is flat and the radar keeps the pack's look "
-                 "(told apart by how wide each draw is).");
+            help("The shaded background behind the pause menu and the radar, with an HD pack.\n"
+                 "Flat: one even shade in the game's own colour, as the original looks.\n"
+                 "As the pack made it: some packs show a grid of lines there.\n"
+                 "Flat on the pause menu only: the pause menu is flat and the radar keeps the pack's look (told apart by how wide each draw is).");
         }
         bool shade = ps2_cfg.texture_ground_shade != 0;
         if (ImGui::Checkbox("Keep the game's shading on ground tiles", &shade)) {
             ps2_cfg.texture_ground_shade = shade;
             changed(0);
         }
-        help("On: a ground pack's tiles keep the game's own light, shadow, and colours "
-             "(lit slopes, mission colouring), with only the pack's finer detail added. "
-             "Off: the pack's tiles as they were made. Ground reloads when switched.");
+        help("On: a ground pack's tiles keep the game's own light, shadow, and colours (lit slopes, mission colouring), with only the pack's finer detail added.\n"
+             "Off: the pack's tiles as they were made.\n"
+             "Ground reloads when switched.");
         ImGui::Text("%u files, %u seen in game (%u larger)", rep.files, rep.matched,
                     rep.larger);
         if (rep.terrain_files)
