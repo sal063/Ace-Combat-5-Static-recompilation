@@ -182,6 +182,21 @@ int main(void) {
     }
 
     {
+        ps2_settings_defaults(&ps2_cfg);
+        const int l1 = ps2_cfg.pad[PS2_ACT_L1][0], l2 = ps2_cfg.pad[PS2_ACT_L2][0];
+        CHECK(ps2_cfg.pad_layout == PS2_LAYOUT_CLASSIC, "default layout is not Classic");
+        ps2_settings_set_pad_layout(&ps2_cfg, PS2_LAYOUT_MODERN);
+        CHECK(ps2_cfg.pad[PS2_ACT_L1][0] == l2 && ps2_cfg.pad[PS2_ACT_L2][0] == l1, "Modern did not swap L1/L2");
+        ps2_settings_save();
+        ps2_settings_load();
+        CHECK(ps2_cfg.pad_layout == PS2_LAYOUT_MODERN && ps2_cfg.pad[PS2_ACT_L1][0] == l2,
+              "Modern layout did not survive a reload");
+        ps2_settings_set_pad_layout(&ps2_cfg, PS2_LAYOUT_CLASSIC);
+        CHECK(ps2_cfg.pad[PS2_ACT_L1][0] == l1, "Classic did not swap back");
+        ps2_settings_save();
+    }
+
+    {
         FILE *f = fopen(ps2_settings_path(), "w");
         fprintf(f, "[graphics]\nanisotropy = 7\npreset = 3\n[display]\nwindow_width = 10\naspect = 99\n"
                    "[analog]\ndeadzone = 5\naxis_scale = -4\nbutton_deadzone = -1\ninvert_left = 9\n"
