@@ -55,6 +55,7 @@ void psm_step(const psm_params *p, psm_state *s, const psm_in *in, psm_out *out)
 /* The runtime hook (ps2_psm_hook.c). */
 void ps2_psm_attach(void);
 int  ps2_psm_available(void);
+unsigned ps2_psm_flight(void); /* the flight in progress, 0 when not flying */
 
 #ifdef __cplusplus
 }

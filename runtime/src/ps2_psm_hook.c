@@ -27,6 +27,7 @@ u64 ps2_kernel_vblank_count(void);
 #define PLAYER_RA   0x0012437Cu
 
 /* fields of the flight block */
+#define F_POSITION    0x180u   /* x, altitude, z */
 #define F_EULER_PITCH 0x190u   /* radians, nose up positive, -90..90 degrees */
 #define F_EULER_YAW   0x194u   /* gains pi when the nose is past vertical */
 #define F_EULER_ROLL  0x198u   /* likewise */
@@ -81,10 +82,40 @@ static void log_fields(u32 b) {
             state.phase, state.angle);
 }
 
-static int on_flight(ps2_ctx *ctx, void *user) {
-    (void)user;
-    if (ctx->r[31].uw[0] != PLAYER_RA) return 0;   /* AI: touch nothing */
-    u32 b = ctx->r[4].uw[0];
+/* Which flight this is, for things that start afresh with each mission.  A pause
+ * stops the player update and resumes with the aircraft where it was; a new
+ * mission or a retry puts it somewhere else. */
+#define GAP_FIELDS 30u
+static u64 seen_vbl;
+static u32 flights, left_block;
+static float left[3];
+#define SAME_PLACE 300.0f   /* a few fields of flight */
+
+static void flight_begin(u32 b) {
+    u64 now = ps2_kernel_vblank_count();
+    if (seen_vbl && now - seen_vbl <= GAP_FIELDS) return;
+    int same = seen_vbl && b == left_block;
+    for (u32 i = 0; same && i < 3; i++) same = fabsf(rf(b + F_POSITION + 4u * i) - left[i]) < SAME_PLACE;
+    if (!same) __atomic_add_fetch(&flights, 1u, __ATOMIC_RELEASE);
+}
+
+static void flight_end(u32 b) {
+    left_block = b;
+    for (u32 i = 0; i < 3; i++) left[i] = rf(b + F_POSITION + 4u * i);
+    __atomic_store_n(&seen_vbl, ps2_kernel_vblank_count(), __ATOMIC_RELEASE);
+}
+
+/* The current flight's number while the player is flying, else 0 (menus, pause,
+ * loading).  Always 1 when the player update could not be hooked. */
+u32 ps2_psm_flight(void) {
+    if (!hooked) return 1u;
+    u64 seen = __atomic_load_n(&seen_vbl, __ATOMIC_ACQUIRE);
+    if (!seen || ps2_kernel_vblank_count() - seen > GAP_FIELDS) return 0u;
+    return __atomic_load_n(&flights, __ATOMIC_ACQUIRE);
+}
+
+/* 1 if the manoeuvre code ran the game's step itself. */
+static int post_stall_step(ps2_ctx *ctx, u32 b) {
     if (log_level > 1) log_fields(b);
     if (!ps2_cfg.post_stall) { psm_reset(&state); return 0; }
 
@@ -126,6 +157,16 @@ static int on_flight(ps2_ctx *ctx, void *user) {
         ps2_log("psm: %s after %.2f s, %.0f degrees, %s",
                 state.kind == PSM_KULBIT ? "kulbit" : "cobra", state.total, state.angle,
                 state.phase == PSM_RECOVER ? "recovering" : "level");
+    return 1;
+}
+
+static int on_flight(ps2_ctx *ctx, void *user) {
+    (void)user;
+    if (ctx->r[31].uw[0] != PLAYER_RA) return 0;   /* AI: touch nothing */
+    u32 b = ctx->r[4].uw[0];
+    flight_begin(b);
+    if (!post_stall_step(ctx, b)) ps2_hook_call_original(FLIGHT_FN, ctx);
+    flight_end(b);
     return 1;
 }
 

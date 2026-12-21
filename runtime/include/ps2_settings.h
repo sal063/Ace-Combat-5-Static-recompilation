@@ -98,6 +98,8 @@ typedef struct ps2_settings {
     int   game_169;      /* 1: keep the game's own screen option on 16:9 */
     int   movie_fill;    /* 1: story cutscenes fill the 16:9 frame */
     int   check_updates; /* ask GitHub at start whether a newer release exists */
+    int   map_zoom_cycle;    /* 1: each Square press steps the map zoom: standard (no press), medium, big */
+    int   map_zoom[2];       /* the Square pressure (1..255) held for medium and for big */
     int   mouse_flight;      /* 1: mouse movement pushes the left stick */
     float mouse_sens;        /* roll (mouse left and right) */
     float mouse_sens_y;      /* pitch (mouse towards and away) */
@@ -141,6 +143,11 @@ enum { PS2_CFG_SWAPCHAIN = 1, PS2_CFG_WINDOW = 2, PS2_CFG_SAMPLER = 4,
 void ps2_settings_defaults(ps2_settings *s);
 void ps2_settings_native(ps2_settings *s);
 /* One step of the mouse "stick": dx, dy in pixels, dt in seconds; px, py stay in -1..1. */
+int   ps2_map_zoom_pressure(const ps2_settings *s, int step);
+/* The step after this poll: a new flight starts at standard, and only presses made
+ * while flying count.  `flight` is 0 when not flying. */
+typedef struct { int step, was; unsigned flight; } ps2_map_zoom_state;
+int   ps2_map_zoom_update(ps2_map_zoom_state *z, unsigned flight, int square);
 void ps2_mouse_stick_step(const ps2_settings *s, float *px, float *py, float dx, float dy, float dt);
 /* Adds the mouse stick (-1..1) to one stick axis held as its two halves, 0..1. */
 void ps2_mouse_axis(float *neg, float *pos, float mouse);

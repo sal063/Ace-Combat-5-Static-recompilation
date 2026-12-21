@@ -21,6 +21,7 @@ int ps2_moviefill_active(void);
 #include <time.h>
 
 #include "ps2_game.h"
+#include "ps2_psm.h"
 
 static void drawlog_capture(void);          /* frame capture, defined with rec_one */
 
@@ -5561,6 +5562,25 @@ static void poll_input(void) {
         int held = p ? ps2_pad_trigger(ps2_cfg.button_deadzone, value[act], p)
                      : ps2_pad_button(ps2_cfg.button_deadzone, value[act]);
         if (held) st.buttons |= (u16)(1u << act);
+    }
+    /* The map's zoom follows how hard Square is pressed, which a modern pad cannot
+     * report.  Standard is no press; each fresh press of Square moves to the next size
+     * (standard, medium, big, standard...), and medium and big hold Square down at a set
+     * pressure until the next press.  */
+    {
+        static ps2_map_zoom_state zoom;
+        int sq = (st.buttons >> PS2_ACT_SQUARE) & 1;
+        if (!ps2_cfg.map_zoom_cycle) zoom.step = 0;
+        else {
+            /* -1 out of flight: Square is a plain button in menus and pause. */
+            int step = ps2_map_zoom_update(&zoom, ps2_psm_flight(), sq);
+            if (step > 0) {
+                st.buttons |= (u16)(1u << PS2_ACT_SQUARE);
+                st.sq = (u8)ps2_map_zoom_pressure(&ps2_cfg, step);
+            } else if (step == 0) {
+                st.buttons &= (u16)~(1u << PS2_ACT_SQUARE);
+            }
+        }
     }
     if (env >= 0) dz = (float)env / 32767.0f;
     ps2_pad_stick(dz, ps2_cfg.axis_scale, ps2_cfg.invert[0], value + PS2_ACT_LS_UP,

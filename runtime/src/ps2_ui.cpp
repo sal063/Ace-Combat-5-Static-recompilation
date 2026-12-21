@@ -662,8 +662,8 @@ void tab_quick() {
             "Set all options to Native PS2?\n\n"
             "Off: higher resolution and filtering, FXAA, sharpening, debanding, ambient occlusion,\n"
             "texture packs, forced 16:9, cutscene fill, widescreen patch, extra field\n"
-            "of view, cobra and kulbit, 5.1 and Continue at start-up. The game's screen setting goes\n"
-            "to 4:3; its own options menu decides from then on.\n"
+            "of view, cobra and kulbit, mouse flight, map zoom stepping, 5.1, and Continue at start-up.\n"
+            "The game's screen setting goes to 4:3; its own options menu decides from then on.\n"
             "If the HUD or map look squeezed afterwards, restart the game.\n\n"
             "Fixes, window settings, and control bindings stay as they are.");
         if (ImGui::Button("Set Native PS2", ImVec2(ImGui::GetFontSize() * 9.0f, 0.0f))) {
@@ -891,6 +891,18 @@ void mouse_return_control(const char *box, const char *speed, int *on, float *ra
 }
 
 void tab_keyboard() {
+    ImGui::SeparatorText("Map zoom (Square)");
+    bool mz = ps2_cfg.map_zoom_cycle != 0;
+    if (ImGui::Checkbox("Square steps the map zoom", &mz)) { ps2_cfg.map_zoom_cycle = mz; changed(0); }
+    help("On a PS2 pad the map's zoom follows how hard Square is pressed, which a keyboard or "
+         "modern pad cannot do. With this on, each press of Square steps the map through "
+         "standard (Square not pressed), medium, and big, and holds that size until the next "
+         "press. Off: Square is a plain button, as before.");
+    if (ImGui::SliderInt("Medium", &ps2_cfg.map_zoom[0], 1, 255)) changed(0);
+    if (ImGui::SliderInt("Big", &ps2_cfg.map_zoom[1], 1, 255)) changed(0);
+    help("The Square pressure held for each size, 1 (lightest) to 255 (full). Adjust them if a "
+         "size does not look right in the game.");
+
     ImGui::SeparatorText("Mouse flight (experimental)");
     bool mf = ps2_cfg.mouse_flight != 0;
     if (ImGui::Checkbox("Fly with the mouse", &mf)) { ps2_cfg.mouse_flight = mf; changed(0); }

@@ -344,6 +344,14 @@ int main(void) {
     }
 
     {
+        ps2_map_zoom_state z = { 0, 0, 0 };
+        CHECK(ps2_map_zoom_update(&z, 0, 1) == -1 && ps2_map_zoom_update(&z, 0, 0) == -1, "a press in a menu moved the map zoom");
+        CHECK(ps2_map_zoom_update(&z, 1, 0) == 0, "a flight did not start at standard");
+        CHECK(ps2_map_zoom_update(&z, 1, 1) == 1 && ps2_map_zoom_update(&z, 1, 1) == 1, "one press was not one step");
+        CHECK(ps2_map_zoom_update(&z, 0, 0) == -1 && ps2_map_zoom_update(&z, 1, 0) == 1, "a pause lost the map zoom");
+        CHECK(ps2_map_zoom_update(&z, 2, 0) == 0, "the next flight kept the map zoom");
+    }
+    {
         ps2_settings s;
         float px = 0.0f, py = 0.0f;
         ps2_settings_defaults(&s);
@@ -400,8 +408,11 @@ int main(void) {
             ps2_mouse_yaw(&s, 0.01f, &l2, &r2);
             CHECK(feq(r2, 0.0f), "a stick almost home holds the yaw button");
         }
+        CHECK(s.map_zoom_cycle == 1 && ps2_map_zoom_pressure(&s, 0) == 0 && ps2_map_zoom_pressure(&s, 1) == 128
+              && ps2_map_zoom_pressure(&s, 2) == 255 && ps2_map_zoom_pressure(&s, 3) == 0, "map zoom defaults");
         s.mouse_flight = 1;
         ps2_settings_native(&s);
+        CHECK(s.map_zoom_cycle == 0, "Native PS2 left the map zoom stepping on");
         CHECK(s.mouse_flight == 0, "Native PS2 left mouse flight on");
         CHECK(!strcmp(ps2_key_name(PS2_KEYBIND_MOUSE(1)), "Mouse left")
               && !strcmp(ps2_key_name(PS2_KEYBIND_MOUSE(4)), "Mouse side 1 (back)")

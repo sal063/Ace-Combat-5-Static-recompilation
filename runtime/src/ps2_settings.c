@@ -284,6 +284,9 @@ void ps2_settings_defaults(ps2_settings *s) {
     s->game_169 = 1;
     s->movie_fill = 1;
     s->check_updates = 1;
+    s->map_zoom_cycle = 1;
+    s->map_zoom[0] = 128;
+    s->map_zoom[1] = 255;
     s->mouse_flight = 0;
     s->mouse_sens = 0.6f;
     s->mouse_sens_y = 1.5f;
@@ -320,6 +323,7 @@ void ps2_settings_native(ps2_settings *s) {
     s->auto_continue = 0;
     s->audio_output = 0;
     s->mouse_flight = 0;
+    s->map_zoom_cycle = 0;
 }
 
 static float clampf(float v, float lo, float hi) {
@@ -346,6 +350,20 @@ void ps2_mouse_yaw(const ps2_settings *s, float px, float *l2, float *r2) {
     if (v < 0.05f) return;
     float *b = px < 0.0f ? l2 : r2;
     if (v > *b) *b = v > 1.0f ? 1.0f : v;
+}
+
+int ps2_map_zoom_pressure(const ps2_settings *s, int step) {
+    int k = ((step % 3) + 3) % 3;          /* 0 standard: no press; 1 medium; 2 big */
+    return k ? s->map_zoom[k - 1] : 0;
+}
+
+int ps2_map_zoom_update(ps2_map_zoom_state *z, unsigned flight, int square) {
+    if (flight) {
+        if (flight != z->flight) { z->flight = flight; z->step = 0; z->was = square; }
+        if (square && !z->was) z->step = (z->step + 1) % 3;
+    }
+    z->was = square;
+    return flight ? z->step : -1;
 }
 
 void ps2_mouse_stick_step(const ps2_settings *s, float *px, float *py, float dx, float dy, float dt) {
@@ -428,6 +446,8 @@ static void sanitize(ps2_settings *s) {
     s->mouse_centering_y = clampf(s->mouse_centering_y, 0.0f, 10.0f);
     s->mouse_yaw = clampf(s->mouse_yaw, 0.0f, 1.0f);
     s->mouse_invert = s->mouse_invert != 0;
+    s->map_zoom_cycle = s->map_zoom_cycle != 0;
+    for (int i = 0; i < 2; i++) s->map_zoom[i] = clampi(s->map_zoom[i], 1, 255);
     for (int a = 0; a < PS2_ACT_COUNT; a++)
         for (int k = 0; k < PS2_BIND_SLOTS; k++) {
             int c = s->key[a][k];
@@ -520,6 +540,9 @@ static const cfg_field fields[] = {
     FI("input", "mouse_pitch_return", mouse_return_pitch, "1 the stick springs back to centre in pitch"),
     FF("input", "mouse_pitch_return_speed", mouse_centering_y, "0..10 per second"),
     FF("input", "mouse_yaw", mouse_yaw, "0..1 how much mouse left and right also yaws (L2 and R2); 0 roll only"),
+    FI("input", "map_zoom_cycle", map_zoom_cycle, "1 each Square press steps the map zoom: standard (Square off), medium, big; 0 Square is a plain button"),
+    FI("input", "map_zoom_medium", map_zoom[0], "1..255 Square pressure held for the medium map zoom"),
+    FI("input", "map_zoom_big", map_zoom[1], "1..255 Square pressure held for the big map zoom"),
     FI("input", "mouse_invert_pitch", mouse_invert, "1 mouse towards you raises the nose, 0 mouse away raises it"),
     FI("game", "post_stall", post_stall, "1 cobra and kulbit: below 550 km/h hold L1+R1 and pull back"),
     FI("input", "debug_views", debug_views, "1 F2 and F3 cycle the debugging depth views"),
