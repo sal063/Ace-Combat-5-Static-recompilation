@@ -40,7 +40,7 @@ bool g_cap_armed;
 Uint64 g_cap_start;
 Sint16 g_cap_base[SDL_GAMEPAD_AXIS_COUNT];
 
-enum { TAB_NONE = -1, TAB_KEYBOARD = 4, TAB_CONTROLLER = 5, TAB_ANALOG = 6 };
+enum { TAB_NONE = -1, TAB_KEYBOARD = 6, TAB_CONTROLLER = 7, TAB_ANALOG = 8 };
 int g_want_tab = TAB_NONE;
 
 const ImVec4 ACCENT(0.40f, 0.86f, 0.50f, 1.0f);
@@ -468,13 +468,14 @@ const char *const PRESENT_MODES[] = {
     "Immediate - tearing, lowest latency", "Adaptive VSync (FIFO relaxed)",
 };
 
-void present_controls() {
+void present_controls(bool with_limit) {
     if (ImGui::Combo("Presentation", &ps2_cfg.present_mode, PRESENT_MODES, 4))
         changed(PS2_CFG_SWAPCHAIN);
     help("The game always runs at the PS2's 59.94 fields per second; this only decides how "
          "finished frames reach the screen. A mode your display does not offer falls back "
          "to VSync.");
     env_note("PS2_PRESENT_MODE", "overrides the presentation mode");
+    if (!with_limit) return;
     bool lim = ps2_cfg.fps_limit > 0;
     if (ImGui::Checkbox("Limit frame rate", &lim)) {
         ps2_cfg.fps_limit = lim ? 60 : 0;
@@ -580,6 +581,42 @@ void layout_control() {
     }
     help("Classic keeps the PS2 layout. Modern swaps L1 with L2, R1 with R2, and "
          "Square with Select. The game's own button prompts keep the PS2 names.");
+}
+
+void fxaa_control() {
+    bool fx = ps2_cfg.fxaa != 0;
+    if (ImGui::Checkbox("FXAA", &fx)) { ps2_cfg.fxaa = fx; gfx_changed(0); }
+    help("Fast approximate anti-aliasing on the final picture: softens jagged edges on "
+         "aircraft and the horizon, and can soften fine HUD text a little.");
+}
+
+void continue_control() {
+    bool cont = ps2_cfg.auto_continue != 0;
+    if (ImGui::Checkbox("Continue from the latest save", &cont)) { ps2_cfg.auto_continue = cont; changed(0); }
+    help("Loads the file you last saved or loaded when the game starts, so Campaign shows "
+         "Continue. Takes effect at the next start. Off: as the original, load a file yourself.");
+}
+
+void fps_control() {
+    bool fps = ps2_cfg.show_fps != 0;
+    if (ImGui::Checkbox("Show FPS counter", &fps)) { ps2_cfg.show_fps = fps; changed(0); }
+}
+
+void mouse_flight_control() {
+    bool mf = ps2_cfg.mouse_flight != 0;
+    if (ImGui::Checkbox("Fly with the mouse", &mf)) { ps2_cfg.mouse_flight = mf; changed(0); }
+}
+
+void audio_output_control() {
+    static const char *const OUTPUTS[] = { "Stereo", "5.1 surround (upmix)" };
+    if (ImGui::Combo("Speakers", &ps2_cfg.audio_output, OUTPUTS, 2)) changed(0);
+    help("The game mixes its sound in stereo. 5.1 surround spreads that mix over five speakers "
+         "and a subwoofer: sound the game puts in the middle comes from the centre speaker, sound "
+         "it sends out of phase from the rear speakers, and echo and other wide sound from the "
+         "front and rear pairs together. It needs Windows set up for 5.1 or 7.1 speakers; with "
+         "stereo speakers or headphones the sound stays stereo. Adds about 21 ms of delay. "
+         "Changes at once.");
+    ImGui::TextDisabled("Now: %s", ps2_audio_output_status());
 }
 
 void update_controls() {
@@ -691,10 +728,13 @@ void tab_quick() {
     resolution_controls();
     aspect_controls();
     fov_control();
-    present_controls();
-    bool fps = ps2_cfg.show_fps != 0;
-    if (ImGui::Checkbox("Show FPS counter", &fps)) { ps2_cfg.show_fps = fps; changed(0); }
+    present_controls(false);
+    fps_control();
+    fxaa_control();
     ao_controls();
+
+    ImGui::SeparatorText("Sound");
+    audio_output_control();
 
     ImGui::SeparatorText("Controls");
     if (ImGui::Button("Keyboard bindings")) g_want_tab = TAB_KEYBOARD;
@@ -704,6 +744,8 @@ void tab_quick() {
     if (ImGui::Button("Dead zones")) g_want_tab = TAB_ANALOG;
 
     layout_control();
+    mouse_flight_control();
+    ImGui::TextDisabled("Mouse flight settings are in the Keyboard tab.");
 
     ImGui::SeparatorText("Game");
     bool psm = ps2_cfg.post_stall != 0;
@@ -755,7 +797,7 @@ void tab_display() {
          "the window is averaged down with any filter except Nearest.");
 
     ImGui::SeparatorText("Presentation");
-    present_controls();
+    present_controls(true);
 
     ImGui::SeparatorText("Interface");
     bool g169 = ps2_cfg.game_169 != 0;
@@ -764,12 +806,8 @@ void tab_display() {
     bool fill = ps2_cfg.movie_fill != 0;
     if (ImGui::Checkbox("Cutscenes fill the screen", &fill)) { ps2_cfg.movie_fill = fill; changed(0); }
     help("Removes the black bar under story cutscenes. About 5% is cropped at each side.");
-    bool cont = ps2_cfg.auto_continue != 0;
-    if (ImGui::Checkbox("Continue from the latest save", &cont)) { ps2_cfg.auto_continue = cont; changed(0); }
-    help("Loads the file you last saved or loaded when the game starts, so Campaign shows "
-         "Continue. Takes effect at the next start. Off: as the original, load a file yourself.");
-    bool fps = ps2_cfg.show_fps != 0;
-    if (ImGui::Checkbox("Show FPS counter", &fps)) { ps2_cfg.show_fps = fps; changed(0); }
+    continue_control();
+    fps_control();
     if (ImGui::SliderFloat("Menu text size", &ps2_cfg.ui_scale, 0.75f, 2.0f, "%.2fx")) changed(0);
     widescreen_control();
 }
@@ -847,10 +885,7 @@ void tab_rendering() {
 
 void tab_post() {
     ImGui::SeparatorText("Anti-aliasing and sharpness");
-    bool fx = ps2_cfg.fxaa != 0;
-    if (ImGui::Checkbox("FXAA", &fx)) { ps2_cfg.fxaa = fx; gfx_changed(0); }
-    help("Fast approximate anti-aliasing on the final picture: softens jagged edges on "
-         "aircraft and the horizon, and can soften fine HUD text a little.");
+    fxaa_control();
     if (ImGui::SliderFloat("Sharpening", &ps2_cfg.sharpen, 0.0f, 1.0f, "%.2f")) gfx_changed(0);
     help("Contrast-limited sharpening of the final picture. Counteracts the softness of "
          "scaling 640x448 up to a large window.");
@@ -904,8 +939,7 @@ void tab_keyboard() {
          "size does not look right in the game.");
 
     ImGui::SeparatorText("Mouse flight (experimental)");
-    bool mf = ps2_cfg.mouse_flight != 0;
-    if (ImGui::Checkbox("Fly with the mouse", &mf)) { ps2_cfg.mouse_flight = mf; changed(0); }
+    mouse_flight_control();
     help("Moving the mouse pushes the left stick (pitch and roll), and the stick springs back to "
          "centre when you stop, like a joystick. The pointer is hidden and held while the game "
          "has focus and this menu is closed. Bind fire, missiles, and the rest to mouse buttons below.");
@@ -1088,15 +1122,7 @@ void tab_analog() {
 
 void tab_audio() {
     ImGui::SeparatorText("Output");
-    static const char *const OUTPUTS[] = { "Stereo", "5.1 surround (upmix)" };
-    if (ImGui::Combo("Speakers", &ps2_cfg.audio_output, OUTPUTS, 2)) changed(0);
-    help("The game mixes its sound in stereo. 5.1 surround spreads that mix over five speakers "
-         "and a subwoofer: sound the game puts in the middle comes from the centre speaker, sound "
-         "it sends out of phase from the rear speakers, and echo and other wide sound from the "
-         "front and rear pairs together. It needs Windows set up for 5.1 or 7.1 speakers; with "
-         "stereo speakers or headphones the sound stays stereo. Adds about 21 ms of delay. "
-         "Changes at once.");
-    ImGui::TextDisabled("Now: %s", ps2_audio_output_status());
+    audio_output_control();
 }
 
 void draw_fps() {
@@ -1440,13 +1466,13 @@ void draw_menu() {
         if (ImGui::BeginTabBar("tabs")) {
             static const char *const TABS[] = {
                 "Quick", "Display", "Rendering", "Post-processing",
-                "Keyboard", "Controller", "Analog & dead zones", "Timing", "Trial",
-                "Textures", "Audio",
+                "Textures", "Audio", "Keyboard", "Controller", "Analog & dead zones",
+                "Timing", "Trial",
             };
             static void (*const PAGES[])() = {
                 tab_quick, tab_display, tab_rendering, tab_post,
-                tab_keyboard, tab_controller, tab_analog, tab_timing, tab_trial,
-                tab_textures, tab_audio,
+                tab_textures, tab_audio, tab_keyboard, tab_controller, tab_analog,
+                tab_timing, tab_trial,
             };
             for (int i = 0; i < 11; i++) {
                 ImGuiTabItemFlags f = g_want_tab == i ? ImGuiTabItemFlags_SetSelected : 0;
