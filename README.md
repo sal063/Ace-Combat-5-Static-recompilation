@@ -10,6 +10,10 @@ The game is fully playable.
 
 There's no game code or assets in this repo. You bring your own copy of the game and the recompiler builds the C code from it on your machine, which is also why `generated/` is in `.gitignore`.
 
+## Quick setup
+
+Double-click `Setup-AC5.bat`. It does steps 1 to 4 below: it asks for your disc image and checks it, gets any missing build tools from MSYS2 (asking first; `glslc` comes from there too, so you don't need the Vulkan SDK), recompiles into `generated/`, builds into `build/gcc`, and writes `Play-AC5.bat`, which starts the game. It takes a while the first time. If it stops, run it again and it carries on. It then offers the HD HUD texture pack by [OstrichMods](https://ostrichmods.com/trilogy.html), downloaded from the author's own link (`-NoHud` skips it). It never downloads game files, and you still need your own disc image. Keep that image where it is, because the game reads it every time it starts.
+
 ## What you need
 
 - **The game.** The US release, serial SLUS-20851, as an ISO or as the extracted disc files. Other regions won't work because the config files are tied to addresses in the US executable.
