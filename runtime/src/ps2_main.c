@@ -1,3 +1,4 @@
+#include "ps2_jetfix.h"
 #include "ps2_runtime.h"
 #include "ps2_continue.h"
 #include "ps2_settings.h"
@@ -198,6 +199,7 @@ void ps2_finish(const char *why) {
     ps2_cdvd_report();
     ps2_mod_report();
     ps2_hook_report();
+    ps2_jetfix_report();
     rn_tap_report();
     rn_intent_report();
     rn_fixes_report();
@@ -634,6 +636,7 @@ int main(int argc, char **argv) {
     }
     if (load_image(dir) != 0) return 1;
     ps2_mod_init();
+    ps2_jetfix_attach();
     if (disc && ps2_vfs_open(disc) != 0)
         ps2_log("warning: no disc at '%s'; CDVD requests will fail", disc);
     ps2_movie_attach();

@@ -2,6 +2,7 @@
 #include "ps2_continue.h"
 #include "ps2_hle.h"
 #include "ps2_statecap.h"
+#include "ps2_jetfix.h"
 #include "ps2_modapi.h"
 #include "ps2_settings.h"
 
@@ -529,6 +530,7 @@ void ps2_preempt(void) {
     int self;
     ps2_preempt_calls++;
     check_thread_termination();
+    int jet_paused = ps2_jetfix_pause();
     if (in_intr) {
         static int said;
         if (!said && ps2_dmac_pending()) {
@@ -537,6 +539,7 @@ void ps2_preempt(void) {
                     "DMAC status %03X pending -- nothing can be delivered here",
                     ps2_dmac_pending());
         }
+        ps2_jetfix_resume(jet_paused);
         return;
     }
     pthread_mutex_lock(&ee_lock);
@@ -555,6 +558,7 @@ void ps2_preempt(void) {
     }
     pthread_mutex_unlock(&ee_lock);
     offer_token();
+    ps2_jetfix_resume(jet_paused);
 }
 
 static void sys_exit_thread(int delete_it) {
