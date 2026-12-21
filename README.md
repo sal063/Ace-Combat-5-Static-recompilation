@@ -174,6 +174,11 @@ Other keys:
   - **F9** captures the graphics data for the current screen
   - **F10** turns extra diagnostic counters on or off
 
+### Field of view and post-stall manoeuvres
+
+Both are off until you turn them on in the menu (F4) or in `ac5_settings.ini`.
+
+- `[display] fov_extra`: 0 to 30 degrees added to the view in missions.
 ## Texture packs
 
 The game can draw replacement textures in place of its own. No textures come with this project; you bring your own.

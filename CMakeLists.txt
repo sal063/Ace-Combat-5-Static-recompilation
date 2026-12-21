@@ -81,6 +81,7 @@ set(RUNTIME_SOURCES
     runtime/src/ps2_modapi.c
     runtime/src/ps2_patch.c
     runtime/src/ps2_params.c
+    runtime/src/ps2_cockpit.c
     runtime/src/ps2_lua.c
     runtime/src/ps2_texdump.c
     runtime/src/ps2_texrep.c
@@ -186,6 +187,7 @@ list(REMOVE_ITEM REPLAY_SOURCES runtime/src/ps2_main.c
                                 runtime/src/ps2_jetfix.c
                                 runtime/src/ps2_moviefill.c
                                 runtime/src/ps2_movie_hook.c
+                                runtime/src/ps2_cockpit.c
                                 runtime/src/ps2_patch.c
                                 runtime/src/ps2_params.c
                                 runtime/src/rn/rn_intent.c

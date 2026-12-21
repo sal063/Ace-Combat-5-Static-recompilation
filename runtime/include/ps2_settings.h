@@ -76,6 +76,7 @@ typedef struct ps2_settings {
     int   integer_scale;
     int   widescreen;
     int   hud_layout;
+    float fov_extra;          /* degrees added to the view in missions */
     int   present_mode;
     int   fps_limit;
     int   auto_continue;          /* load the latest save file at start-up */

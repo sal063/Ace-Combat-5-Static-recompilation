@@ -388,6 +388,12 @@ void aspect_controls() {
         changed(0);
 }
 
+void fov_control() {
+    if (ImGui::SliderFloat("Field of view", &ps2_cfg.fov_extra, 0.0f, 30.0f, "+%.0f degrees"))
+        changed(0);
+    help("Widens the view in missions, with or without widescreen. 0 is the game's own.");
+}
+
 /* The original 16:9 patch, kept out of the way: the game's own widescreen
  * option (on by default here) does the job. */
 void widescreen_control() {
@@ -633,6 +639,7 @@ void tab_quick() {
     ImGui::SeparatorText("Display");
     resolution_controls();
     aspect_controls();
+    fov_control();
     present_controls();
     bool fps = ps2_cfg.show_fps != 0;
     if (ImGui::Checkbox("Show FPS counter", &fps)) { ps2_cfg.show_fps = fps; changed(0); }
@@ -671,6 +678,7 @@ void tab_display() {
 
     ImGui::SeparatorText("Picture");
     aspect_controls();
+    fov_control();
     bool is = ps2_cfg.integer_scale != 0;
     if (ImGui::Checkbox("Integer scaling", &is)) { ps2_cfg.integer_scale = is; changed(0); }
     help("Scale only by whole multiples of the game's 448 lines, leaving a border instead of "

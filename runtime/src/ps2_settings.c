@@ -327,6 +327,7 @@ static void sanitize(ps2_settings *s) {
     s->integer_scale = s->integer_scale != 0;
     s->widescreen = s->widescreen != 0;
     s->hud_layout = clampi(s->hud_layout, 0, 1);
+    s->fov_extra = clampf(s->fov_extra, 0.0f, 30.0f);
     s->present_mode = clampi(s->present_mode, 0, 3);
     s->fps_limit = clampi(s->fps_limit, 0, 1000);
     s->show_fps = s->show_fps != 0;
@@ -409,6 +410,7 @@ static const cfg_field fields[] = {
     FI("display", "integer_scale", integer_scale, "1 whole-number scaling only"),
     FI("display", "widescreen", widescreen, "1 apply the 16:9 game patch"),
     FI("display", "hud_layout", hud_layout, "with widescreen: 0 stretch the HUD with the picture, 1 keep it 4:3 in the centre"),
+    FF("display", "fov_extra", fov_extra, "0..30 degrees added to the field of view in missions"),
     FI("display", "present_mode", present_mode, "0 mailbox, 1 vsync (fifo), 2 immediate, 3 adaptive vsync"),
     FI("display", "fps_limit", fps_limit, "0 off"),
     FI("display", "show_fps", show_fps, "1 on"),
@@ -704,9 +706,21 @@ void ps2_settings_touch(int dirty) {
 
 int ps2_settings_take_dirty(void) { return atomic_exchange(&cfg_dirty, 0); }
 
-static const u32 ws_addr[2]  = { 0x00440828u, 0x0044082Cu };
-static const u32 ws_orig[2]  = { 0x440315C2u, 0x441013D7u };
-static const u32 ws_patch[2] = { 0x43D638F3u, 0x43EB7385u };
+/* The camera's projection distances (pixels): two pairs, of which the 16:9
+ * patch rewrites the first.  A shorter distance is a wider view. */
+#define CAM_N 4
+static const u32 cam_addr[CAM_N] = { 0x00440828u, 0x0044082Cu, 0x00440830u, 0x00440834u };
+static const u32 cam_orig[CAM_N] = { 0x440315C2u, 0x441013D7u, 0x440ED0A3u, 0x441CF7AEu };
+static const u32 cam_wide[2] = { 0x43D638F3u, 0x43EB7385u };
+
+/* The factor on a projection distance that adds `extra` degrees to the game's
+ * own horizontal view (320 pixels of half width at cam_orig[0]). */
+static float fov_scale(float extra) {
+    float dist;
+    memcpy(&dist, &cam_orig[0], 4);
+    float half = atanf(320.0f / dist);
+    return tanf(half) / tanf(half + extra * 0.5f * 0.0174532925f);
+}
 
 /* The game keeps its screen option in bit 0 of the byte this word points at. */
 #define AC5_SCREEN_PTR 0x004432ACu
@@ -751,6 +765,8 @@ static void follow_sound_option(void) {
 
 void ps2_settings_apply_game_patches(void) {
     static int logged = -1;
+    static float logged_fov;
+    static u32 wrote[CAM_N];
     if (!ps2_ram) return;
     follow_sound_option();
     /* The widescreen patch widens the view itself and expects the game in 4:3;
@@ -767,17 +783,31 @@ void ps2_settings_apply_game_patches(void) {
             ps2_w8(screen, (u8)(cur | 1u));
         }
     }
-    for (int i = 0; i < 2; i++) {
-        u32 cur = ps2_r32(ws_addr[i]);
-        if (ps2_cfg.widescreen) {
-            if (cur == ws_orig[i]) ps2_w32(ws_addr[i], ws_patch[i]);
-        } else if (cur == ws_patch[i]) {
-            ps2_w32(ws_addr[i], ws_orig[i]);
+    float extra = ps2_cfg.fov_extra;
+    float scale = extra > 0.0f ? fov_scale(extra) : 1.0f;
+    for (int i = 0; i < CAM_N; i++) {
+        u32 cur = ps2_r32(cam_addr[i]);
+        /* only a value the game shipped with, or one written here */
+        if (cur != cam_orig[i] && !(i < 2 && cur == cam_wide[i])
+            && !(wrote[i] && cur == wrote[i]))
+            continue;
+        u32 want = i < 2 && ps2_cfg.widescreen ? cam_wide[i] : cam_orig[i];
+        if (scale != 1.0f) {
+            float dist;
+            memcpy(&dist, &want, 4);
+            dist *= scale;
+            memcpy(&want, &dist, 4);
         }
+        wrote[i] = want;
+        if (cur != want) ps2_w32(cam_addr[i], want);
     }
     if (logged != ps2_cfg.widescreen) {
         logged = ps2_cfg.widescreen;
         ps2_log("settings: widescreen patch %s", logged ? "on" : "off");
+    }
+    if (logged_fov != extra) {
+        logged_fov = extra;
+        ps2_log("settings: field of view +%.0f degrees", (double)extra);
     }
 }
 

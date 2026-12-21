@@ -11,6 +11,7 @@
 #include "ps2_mod.h"
 #include "ps2_movie.h"
 #include "ps2_hook.h"
+#include "ps2_cockpit.h"
 #include "ps2_modapi.h"
 #include "ps2_vfs.h"
 #include "rn.h"
@@ -637,6 +638,7 @@ int main(int argc, char **argv) {
     if (load_image(dir) != 0) return 1;
     ps2_mod_init();
     ps2_jetfix_attach();
+    ps2_cockpit_attach();
     if (disc && ps2_vfs_open(disc) != 0)
         ps2_log("warning: no disc at '%s'; CDVD requests will fail", disc);
     ps2_movie_attach();
