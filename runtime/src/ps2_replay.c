@@ -627,3 +627,6 @@ void ps2_finish(const char *why) {
     fprintf(stderr, "[REPLAY] finish: %s\n", why ? why : "?");
     exit(0);
 }
+
+/* The replay runs no game code, so there is no save to load. */
+void ps2_continue_field(void) {}

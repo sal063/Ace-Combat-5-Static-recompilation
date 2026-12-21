@@ -128,9 +128,11 @@ If you start `ac5.exe` from anywhere other than that terminal (double-clicking i
 
 Where your stuff goes:
 
-- Saves are written to a `saves` folder inside whatever folder you started the game from. The memory card files get created the first time the game touches them. Set `PS2_SAVE_DIR` if you want them somewhere else. These are this runtime's own format, not PCSX2 memory cards, so you can't bring saves over from an emulator.
+- Saves are written to a `saves` folder. The game uses the first card with saves on it in the folder you started it from, the root of this repo, or next to `ac5.exe`, and a new card goes in the root of this repo (or next to `ac5.exe` if you moved it out of the build folder). The memory card files get created the first time the game touches them. Set `PS2_SAVE_DIR` if you want them somewhere else. These are this runtime's own format, not PCSX2 memory cards, so you can't bring saves over from an emulator.
+- A save the game is rewriting stays on the card file until the new one is complete. Before the first change of each session the card is copied to `card0.ps2mc.bak1`; `.bak2` and `.bak3` are from the sessions before. To go back to one, close the game and rename it to `card0.ps2mc`. Set `PS2_TRACE_MC=1` to log card calls.
 - Settings are saved to `ac5_settings.ini` next to `ac5.exe`.
 - Compiled graphics pipelines are cached in `ac5_pipelines.cache` and `ac5_pipelines.keys` next to `ac5.exe`, so a state that was compiled once doesn't cause a stutter the next time it shows up. Deleting them is harmless, they just get rebuilt.
+- At start-up the save you last used is loaded, so Campaign offers Continue. **Continue from the latest save** turns this off.
 
 ### Controls
 

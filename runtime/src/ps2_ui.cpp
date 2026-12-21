@@ -636,6 +636,10 @@ void tab_display() {
     bool fill = ps2_cfg.movie_fill != 0;
     if (ImGui::Checkbox("Cutscenes fill the screen", &fill)) { ps2_cfg.movie_fill = fill; changed(0); }
     help("Removes the black bar under story cutscenes. About 5% is cropped at each side.");
+    bool cont = ps2_cfg.auto_continue != 0;
+    if (ImGui::Checkbox("Continue from the latest save", &cont)) { ps2_cfg.auto_continue = cont; changed(0); }
+    help("Loads the file you last saved or loaded when the game starts, so Campaign shows "
+         "Continue. Takes effect at the next start. Off: as the original, load a file yourself.");
     bool fps = ps2_cfg.show_fps != 0;
     if (ImGui::Checkbox("Show FPS counter", &fps)) { ps2_cfg.show_fps = fps; changed(0); }
     if (ImGui::SliderFloat("Menu text size", &ps2_cfg.ui_scale, 0.75f, 2.0f, "%.2fx")) changed(0);

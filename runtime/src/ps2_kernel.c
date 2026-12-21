@@ -1,4 +1,5 @@
 #include "ps2_runtime.h"
+#include "ps2_continue.h"
 #include "ps2_hle.h"
 #include "ps2_statecap.h"
 #include "ps2_modapi.h"
@@ -1006,6 +1007,7 @@ static void deliver_vblank(void) {
     ps2_timers_tick();
     ps2_pad_latch();
     ps2_settings_apply_game_patches();
+    ps2_continue_field();
     ps2_modapi_field_tick();
     if (vsync_flag_ptr) ps2_w32(vsync_flag_ptr, vsync_flag_val);
     ps2_kernel_run_intc(&intr_ctx, 2);

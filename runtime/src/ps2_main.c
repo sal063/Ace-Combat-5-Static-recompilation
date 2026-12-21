@@ -1,4 +1,5 @@
 #include "ps2_runtime.h"
+#include "ps2_continue.h"
 #include "ps2_settings.h"
 #include "ps2_hle.h"
 #include "ps2_statecap.h"
@@ -639,6 +640,7 @@ int main(int argc, char **argv) {
     rn_vp_init();
     rn_intent_init();
     rn_fixes_init();
+    ps2_continue_attach();
     if (want_selftest) {
         int bad;
         ps2_sif_hle_init();

@@ -78,6 +78,8 @@ typedef struct ps2_settings {
     int   hud_layout;
     int   present_mode;
     int   fps_limit;
+    int   auto_continue;          /* load the latest save file at start-up */
+    int   last_save_file;         /* 0..2, or -1 before any save or load */
     int   show_fps;
     float ui_scale;
     int   block_input_in_menu;

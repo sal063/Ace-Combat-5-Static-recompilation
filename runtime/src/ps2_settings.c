@@ -225,6 +225,8 @@ void ps2_settings_defaults(ps2_settings *s) {
     memset(s, 0, sizeof *s);
     ps2_settings_apply_preset(s, PS2_PRESET_LOW);
     s->brightness = 0.0f;
+    s->auto_continue = 1;
+    s->last_save_file = -1;
     s->contrast = 1.0f;
     s->gamma = 1.0f;
     s->saturation = 1.0f;
@@ -327,6 +329,8 @@ static void sanitize(ps2_settings *s) {
     s->present_mode = clampi(s->present_mode, 0, 3);
     s->fps_limit = clampi(s->fps_limit, 0, 1000);
     s->show_fps = s->show_fps != 0;
+    s->auto_continue = s->auto_continue != 0;
+    s->last_save_file = clampi(s->last_save_file, -1, 2);
     s->ui_scale = clampf(s->ui_scale, 0.5f, 3.0f);
     s->block_input_in_menu = s->block_input_in_menu != 0;
     s->debug_hotkeys = s->debug_hotkeys != 0;
@@ -405,6 +409,8 @@ static const cfg_field fields[] = {
     FI("display", "present_mode", present_mode, "0 mailbox, 1 vsync (fifo), 2 immediate, 3 adaptive vsync"),
     FI("display", "fps_limit", fps_limit, "0 off"),
     FI("display", "show_fps", show_fps, "1 on"),
+    FI("game", "auto_continue", auto_continue, "1 load the latest save file at start-up, so Campaign offers Continue"),
+    FI("game", "last_save_file", last_save_file, "the file last saved or loaded (0..2, -1 none yet)"),
     FF("display", "menu_scale", ui_scale, "0.5..3"),
     FI("input", "debug_views", debug_views, "1 F2 and F3 cycle the debugging depth views"),
     FI("input", "block_game_input_in_menu", block_input_in_menu, "1 on"),
