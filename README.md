@@ -160,6 +160,8 @@ You can rebind all of it in the settings menu.
 
 **Controller layout** can be Classic (the PS2's, as above) or Modern, which swaps L1 with L2, R1 with R2, and Square with Select.
 
+Mouse buttons and the wheel can be bound like keys.
+
 Other keys:
 
 - **F4**, or clicking both sticks together, opens and closes the settings menu

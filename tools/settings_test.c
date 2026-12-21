@@ -344,6 +344,15 @@ int main(void) {
     }
 
     {
+        ps2_settings s;
+        ps2_settings_defaults(&s);
+        CHECK(!strcmp(ps2_key_name(PS2_KEYBIND_MOUSE(1)), "Mouse left")
+              && !strcmp(ps2_key_name(PS2_KEYBIND_MOUSE(4)), "Mouse side 1 (back)")
+              && !strcmp(ps2_key_name(PS2_KEYBIND_MOUSE(7)), "Mouse button 7")
+              && !strcmp(ps2_key_name(PS2_KEYBIND_WHEEL_UP), "Mouse wheel up"), "mouse binding names");
+    }
+
+    {
         /* Native PS2: the game on 4:3 once, then its own menu decides. */
         ps2_w32(0x004432ACu, 0x00200000u);
         ps2_w8(0x00200000u, 1u);

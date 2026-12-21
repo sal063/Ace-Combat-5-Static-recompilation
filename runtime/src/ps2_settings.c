@@ -47,8 +47,19 @@ const char *ps2_action_name(int act) {
 }
 
 const char *ps2_key_name(int scancode) {
+    static char mouse[24];
     const char *n;
     if (scancode <= 0) return "-";
+    if (scancode == PS2_KEYBIND_WHEEL_UP) return "Mouse wheel up";
+    if (scancode == PS2_KEYBIND_WHEEL_DOWN) return "Mouse wheel down";
+    if (scancode > PS2_KEYBIND_MOUSE_BASE) {
+        int b = scancode - PS2_KEYBIND_MOUSE_BASE;
+        static const char *const names[] = { "", "Mouse left", "Mouse middle", "Mouse right",
+                                             "Mouse side 1 (back)", "Mouse side 2 (forward)" };
+        if (b < 6) return names[b];
+        snprintf(mouse, sizeof mouse, "Mouse button %d", b);
+        return mouse;
+    }
     n = SDL_GetScancodeName((SDL_Scancode)scancode);
     return n && *n ? n : "Unknown key";
 }
@@ -371,7 +382,10 @@ static void sanitize(ps2_settings *s) {
     s->check_updates = s->check_updates != 0;
     for (int a = 0; a < PS2_ACT_COUNT; a++)
         for (int k = 0; k < PS2_BIND_SLOTS; k++) {
-            if (s->key[a][k] < 0 || s->key[a][k] >= SDL_SCANCODE_COUNT) s->key[a][k] = 0;
+            int c = s->key[a][k];
+            int mouse = (c > PS2_KEYBIND_MOUSE_BASE && c <= PS2_KEYBIND_MOUSE_BASE + 32)
+                     || c == PS2_KEYBIND_WHEEL_UP || c == PS2_KEYBIND_WHEEL_DOWN;
+            if (c < 0 || (c >= SDL_SCANCODE_COUNT && !mouse)) s->key[a][k] = 0;
             if (s->pad[a][k] < 0 || s->pad[a][k] > 0x1FF) s->pad[a][k] = 0;
         }
     s->deadzone = clampf(s->deadzone, 0.0f, 1.0f);

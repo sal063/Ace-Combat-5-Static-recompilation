@@ -5468,6 +5468,28 @@ void ps2_video_select_gamepad(SDL_JoystickID id) {
     ps2_log("pad: %s selected", SDL_GetGamepadName(gamepad));
 }
 
+/* Mouse: buttons and wheel notches bound like keys.  Called from the video
+ * thread only. */
+static Uint64 wheel_until[2];        /* SDL_GetTicks() until which up / down reads as held */
+
+static void mouse_note_wheel(const SDL_MouseWheelEvent *w) {
+    float y = w->direction == SDL_MOUSEWHEEL_FLIPPED ? -w->y : w->y;
+    if (y > 0.0f) wheel_until[0] = SDL_GetTicks() + 90;
+    else if (y < 0.0f) wheel_until[1] = SDL_GetTicks() + 90;
+}
+
+/* True when the mouse may drive the game: a visible window with focus. */
+static int mouse_in_game(int blocked) {
+    return window && !window_hidden && !blocked
+        && (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS);
+}
+
+static int mouse_bind_down(int code, SDL_MouseButtonFlags mb) {
+    if (code == PS2_KEYBIND_WHEEL_UP) return SDL_GetTicks() < wheel_until[0];
+    if (code == PS2_KEYBIND_WHEEL_DOWN) return SDL_GetTicks() < wheel_until[1];
+    return (mb & SDL_BUTTON_MASK(code - PS2_KEYBIND_MOUSE_BASE)) != 0;
+}
+
 static void poll_input(void) {
     const bool *keys = window_hidden ? NULL : SDL_GetKeyboardState(NULL);
     ps2_pad_state st;
@@ -5478,13 +5500,19 @@ static void poll_input(void) {
     memset(&st, 0, sizeof(st));
     st.connected = 1;
     st.lx = st.ly = st.rx = st.ry = PS2_PAD_ANALOG_NEUTRAL;
+    int blocked = ps2_ui_blocks_game_input() || ps2_ui_visible();
+    int mouse_ok = mouse_in_game(blocked);
     if (ps2_ui_blocks_game_input()) { ps2_pad_publish(0, &st); return; }
+    SDL_MouseButtonFlags mb = mouse_ok ? SDL_GetMouseState(NULL, NULL) : 0;
 
     for (int act = 0; act < PS2_ACT_COUNT; act++) {
         float v = 0.0f;
         for (int k = 0; k < PS2_BIND_SLOTS; k++) {
             int sc = ps2_cfg.key[act][k], code = ps2_cfg.pad[act][k];
             if (keys && sc > 0 && sc < SDL_SCANCODE_COUNT && keys[sc]) {
+                v = 1.0f;
+                if (act < PS2_ACT_BUTTONS) kbmask |= (u16)(1u << act);
+            } else if (mouse_ok && sc > PS2_KEYBIND_MOUSE_BASE && mouse_bind_down(sc, mb)) {
                 v = 1.0f;
                 if (act < PS2_ACT_BUTTONS) kbmask |= (u16)(1u << act);
             }
@@ -5782,6 +5810,7 @@ static void pump_events(void) {
     SDL_Event e;
     test_render_stall();
     while (SDL_PollEvent(&e)) {
+        if (e.type == SDL_EVENT_MOUSE_WHEEL) mouse_note_wheel(&e.wheel);
         if (ps2_ui_event(&e)) continue;
         switch (e.type) {
         case SDL_EVENT_QUIT:

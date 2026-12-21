@@ -17,6 +17,11 @@ enum {
 #define PS2_ACT_BUTTONS 16
 #define PS2_BIND_SLOTS  2
 
+/* Keyboard binding codes: an SDL scancode, or a mouse button or wheel notch. */
+#define PS2_KEYBIND_MOUSE_BASE    0x1000
+#define PS2_KEYBIND_MOUSE(b)      (PS2_KEYBIND_MOUSE_BASE + (b))   /* SDL button 1..32 */
+#define PS2_KEYBIND_WHEEL_UP      0x1100
+#define PS2_KEYBIND_WHEEL_DOWN    0x1101
 #define PS2_PADBIND_AXIS          0x100
 #define PS2_PADBIND_BUTTON(b)     ((int)(b) + 1)
 #define PS2_PADBIND_AXISDIR(a, p) (PS2_PADBIND_AXIS | ((int)(a) << 1) | ((p) ? 1 : 0))

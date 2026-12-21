@@ -34,6 +34,7 @@ float g_dpi = 1.0f;
 VkFormat g_color_format;
 
 enum { CAP_NONE, CAP_KEY, CAP_PAD };
+bool g_cap_popup_hot = false;   /* the pointer is over the rebind box */
 int g_cap = CAP_NONE, g_cap_act, g_cap_slot;
 bool g_cap_armed;
 Uint64 g_cap_start;
@@ -159,6 +160,7 @@ void update_capture_arming() {
     const bool *ks = SDL_GetKeyboardState(&nk);
     for (int i = 0; ks && i < nk; i++)
         if (ks[i]) return;
+    if (SDL_GetMouseState(nullptr, nullptr)) return;
     SDL_Gamepad *g = ps2_video_gamepad();
     memset(g_cap_base, 0, sizeof g_cap_base);
     if (g) {
@@ -186,6 +188,27 @@ bool capture_event(const SDL_Event *e) {
     case SDL_EVENT_KEY_UP:
     case SDL_EVENT_GAMEPAD_BUTTON_UP:
         return true;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_WHEEL: {
+        /* A key binding can be a mouse button or wheel notch.  The box's own
+         * Clear and Cancel buttons keep the left click. */
+        if (g_cap != CAP_KEY || !g_cap_armed) return false;
+        bool wheel = e->type == SDL_EVENT_MOUSE_WHEEL;
+        int code;
+        if (wheel) {
+            float y = e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e->wheel.y : e->wheel.y;
+            if (y == 0.0f) return false;
+            code = y > 0.0f ? PS2_KEYBIND_WHEEL_UP : PS2_KEYBIND_WHEEL_DOWN;
+        } else {
+            /* Only a left click on the box itself is kept for its buttons; the middle
+             * and right buttons do nothing there, so they bind anywhere. */
+            if (e->button.button == SDL_BUTTON_LEFT && g_cap_popup_hot) return false;
+            code = PS2_KEYBIND_MOUSE(e->button.button);
+        }
+        bind_key(g_cap_act, g_cap_slot, code);
+        end_capture();
+        return true;
+    }
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
         if (g_cap == CAP_PAD && g_cap_armed) {
             bind_pad(g_cap_act, g_cap_slot, PS2_PADBIND_BUTTON(e->gbutton.button));
@@ -272,6 +295,7 @@ void draw_capture_popup() {
     if (!ImGui::BeginPopupModal(id, nullptr, ImGuiWindowFlags_AlwaysAutoResize
                                 | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings))
         return;
+    g_cap_popup_hot = ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows);
     if (g_cap == CAP_NONE) {
         ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
@@ -280,10 +304,13 @@ void draw_capture_popup() {
     ImGui::Text("%s  (%s)", ps2_action_name(g_cap_act), g_cap_slot ? "secondary" : "primary");
     ImGui::Spacing();
     ImGui::TextColored(ACCENT, "%s", g_cap == CAP_KEY
-                       ? "Press a key..."
+                       ? "Press a key, click a mouse button, or turn the wheel..."
                        : "Press a button, or push a stick or trigger...");
     if (!g_cap_armed) ImGui::TextDisabled("Release all keys and buttons first.");
     ImGui::TextDisabled("Esc cancels, Backspace clears.");
+    if (g_cap == CAP_KEY)
+        ImGui::TextDisabled("Middle and right clicks bind anywhere. A left click binds only outside\n"
+                            "this box; inside it, a left click presses Clear or Cancel.");
     ImGui::Spacing();
     if (ImGui::Button("Clear binding")) {
         if (g_cap == CAP_KEY) bind_key(g_cap_act, g_cap_slot, 0);
@@ -852,9 +879,10 @@ void tab_post() {
 }
 
 void tab_keyboard() {
-    ImGui::TextWrapped("Click a binding, then press the key you want. Esc cancels; Backspace or a "
-                       "right-click clears it. Each key drives one action, so binding a key "
-                       "again moves it here.");
+    ImGui::TextWrapped("Click a binding, then press a key, a mouse button, or the wheel. Esc cancels; "
+                       "Backspace or a right-click clears it. Each key drives one action, so binding "
+                       "a key again moves it here. Windows gives games five mouse buttons and the wheel; "
+                       "further buttons on gaming mice usually send keys, which bind as keys.");
     if (ImGui::Button("Reset keyboard to defaults")) {
         ps2_settings_default_bindings(&ps2_cfg, 1, 0);
         changed(0);
