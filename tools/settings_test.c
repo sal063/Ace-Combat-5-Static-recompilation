@@ -345,7 +345,64 @@ int main(void) {
 
     {
         ps2_settings s;
+        float px = 0.0f, py = 0.0f;
         ps2_settings_defaults(&s);
+        CHECK(s.mouse_flight == 0 && feq(s.mouse_sens, 0.6f) && feq(s.mouse_sens_y, 1.5f) && feq(s.mouse_centering, 3.0f) && feq(s.mouse_centering_y, 3.0f)
+              && s.mouse_return_roll == 1 && s.mouse_return_pitch == 1 && s.mouse_invert == 1,
+              "mouse flight defaults");
+        s.mouse_centering = s.mouse_centering_y = 0.0f; s.mouse_sens = 1.0f; s.mouse_sens_y = 1.0f;
+        ps2_mouse_stick_step(&s, &px, &py, 400.0f, 0.0f, 0.016f);
+        CHECK(feq(px, 1.0f) && feq(py, 0.0f), "400 pixels is not full deflection (%f)", px);
+        px = py = 0.0f; s.mouse_sens_y = 2.0f;
+        ps2_mouse_stick_step(&s, &px, &py, 0.0f, 100.0f, 0.016f);
+        CHECK(feq(py, 0.5f), "pitch sensitivity is separate (%f)", py);
+        px = py = 0.0f; s.mouse_sens_y = 1.0f;
+        ps2_mouse_stick_step(&s, &px, &py, 4000.0f, -4000.0f, 0.016f);
+        CHECK(feq(px, 1.0f) && feq(py, -1.0f), "the mouse stick is not limited to -1..1");
+        px = py = 0.0f;
+        ps2_mouse_stick_step(&s, &px, &py, 0.0f, 200.0f, 0.016f);
+        CHECK(feq(py, 0.5f), "default: mouse towards you pulls the stick back (%f)", py);
+        px = py = 0.0f;
+        s.mouse_invert = 0;
+        ps2_mouse_stick_step(&s, &px, &py, 0.0f, 200.0f, 0.016f);
+        CHECK(feq(py, -0.5f), "invert off (%f)", py);
+        s.mouse_centering = 1.0f;
+        px = 1.0f; py = 0.0f;
+        ps2_mouse_stick_step(&s, &px, &py, 0.0f, 0.0f, 1.0f);
+        CHECK(px > 0.36f && px < 0.37f, "centring after one second (%f)", px);
+        s.mouse_centering_y = 0.0f; px = py = 1.0f;
+        ps2_mouse_stick_step(&s, &px, &py, 0.0f, 0.0f, 1.0f);
+        CHECK(px < 0.37f && feq(py, 1.0f), "roll and pitch do not spring back separately (%f, %f)", px, py);
+        s.mouse_centering_y = 1.0f; s.mouse_return_roll = 0; px = py = 1.0f;
+        ps2_mouse_stick_step(&s, &px, &py, 0.0f, 0.0f, 1.0f);
+        CHECK(feq(px, 1.0f) && py < 0.37f, "a switched off axis springs back (%f, %f)", px, py);
+        {
+            /* stick up, down, left, right: a controller resting slightly down and right */
+            float v[4] = { 0.0f, 0.02f, 0.0f, 0.02f };
+            unsigned char x, y;
+            ps2_mouse_axis(&v[0], &v[1], -1.0f);
+            ps2_mouse_axis(&v[2], &v[3], -1.0f);
+            ps2_pad_stick(0.0f, 1.33f, 0, v, &x, &y);
+            CHECK(x == 0 && y == 0, "drift cancels the mouse (%u, %u)", x, y);
+        }
+        {
+            float l2 = 0.0f, r2 = 0.0f;
+            s.mouse_yaw = 0.0f;
+            ps2_mouse_yaw(&s, -1.0f, &l2, &r2);
+            CHECK(feq(l2, 0.0f) && feq(r2, 0.0f), "yaw with roll is off but yaws");
+            s.mouse_yaw = 0.5f;
+            ps2_mouse_yaw(&s, -1.0f, &l2, &r2);
+            CHECK(feq(l2, 0.5f) && feq(r2, 0.0f), "mouse left does not yaw left (%f, %f)", l2, r2);
+            l2 = 0.0f;
+            ps2_mouse_yaw(&s, 0.8f, &l2, &r2);
+            CHECK(feq(l2, 0.0f) && feq(r2, 0.4f), "mouse right does not yaw right (%f, %f)", l2, r2);
+            r2 = 0.0f;
+            ps2_mouse_yaw(&s, 0.01f, &l2, &r2);
+            CHECK(feq(r2, 0.0f), "a stick almost home holds the yaw button");
+        }
+        s.mouse_flight = 1;
+        ps2_settings_native(&s);
+        CHECK(s.mouse_flight == 0, "Native PS2 left mouse flight on");
         CHECK(!strcmp(ps2_key_name(PS2_KEYBIND_MOUSE(1)), "Mouse left")
               && !strcmp(ps2_key_name(PS2_KEYBIND_MOUSE(4)), "Mouse side 1 (back)")
               && !strcmp(ps2_key_name(PS2_KEYBIND_MOUSE(7)), "Mouse button 7")

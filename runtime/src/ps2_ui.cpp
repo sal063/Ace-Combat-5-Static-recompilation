@@ -878,7 +878,44 @@ void tab_post() {
     }
 }
 
+/* One axis of the mouse stick's spring: on or off, and how fast. */
+void mouse_return_control(const char *box, const char *speed, int *on, float *rate) {
+    bool b = *on != 0;
+    if (ImGui::Checkbox(box, &b)) { *on = b; changed(0); }
+    help("On: the stick springs back when the mouse stops. Off: it stays where you moved it.\n"
+         "This moves the stick only; the jet keeps its attitude.");
+    ImGui::BeginDisabled(!b);
+    if (ImGui::SliderFloat(speed, rate, 0.0f, 10.0f, "%.1f per second")) changed(0);
+    help("Higher springs back faster, and you must keep moving the mouse to hold a turn.");
+    ImGui::EndDisabled();
+}
+
 void tab_keyboard() {
+    ImGui::SeparatorText("Mouse flight (experimental)");
+    bool mf = ps2_cfg.mouse_flight != 0;
+    if (ImGui::Checkbox("Fly with the mouse", &mf)) { ps2_cfg.mouse_flight = mf; changed(0); }
+    help("Moving the mouse pushes the left stick (pitch and roll), and the stick springs back to "
+         "centre when you stop, like a joystick. The pointer is hidden and held while the game "
+         "has focus and this menu is closed. Bind fire, missiles, and the rest to mouse buttons below.");
+    ImGui::BeginDisabled(ps2_cfg.mouse_flight == 0);
+    if (ImGui::SliderFloat("Roll sensitivity", &ps2_cfg.mouse_sens, 0.1f, 4.0f, "%.2f")) changed(0);
+    help("Mouse left and right.");
+    if (ImGui::SliderFloat("Pitch sensitivity", &ps2_cfg.mouse_sens_y, 0.1f, 6.0f, "%.2f")) changed(0);
+    help("Mouse towards and away. The game answers pitch more gently than roll, so this starts higher.");
+    if (ImGui::SliderFloat("Yaw with roll", &ps2_cfg.mouse_yaw, 0.0f, 1.0f, "%.2f")) changed(0);
+    help("Moving the mouse left and right also presses the yaw buttons (L2 and R2), harder the "
+         "further you move. 0 is roll only; 1 is full rudder at full roll.");
+    mouse_return_control("Return roll to centre", "Roll return speed",
+                         &ps2_cfg.mouse_return_roll, &ps2_cfg.mouse_centering);
+    mouse_return_control("Return pitch to centre", "Pitch return speed",
+                         &ps2_cfg.mouse_return_pitch, &ps2_cfg.mouse_centering_y);
+    bool mi = ps2_cfg.mouse_invert != 0;
+    if (ImGui::Checkbox("Invert mouse pitch", &mi)) { ps2_cfg.mouse_invert = mi; changed(0); }
+    help("On: pulling the mouse towards you raises the nose, as a flight stick does. Off: "
+         "pushing the mouse away raises the nose.");
+    ImGui::EndDisabled();
+
+    ImGui::SeparatorText("Key bindings");
     ImGui::TextWrapped("Click a binding, then press a key, a mouse button, or the wheel. Esc cancels; "
                        "Backspace or a right-click clears it. Each key drives one action, so binding "
                        "a key again moves it here. Windows gives games five mouse buttons and the wheel; "

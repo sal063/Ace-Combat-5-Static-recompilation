@@ -284,6 +284,13 @@ void ps2_settings_defaults(ps2_settings *s) {
     s->game_169 = 1;
     s->movie_fill = 1;
     s->check_updates = 1;
+    s->mouse_flight = 0;
+    s->mouse_sens = 0.6f;
+    s->mouse_sens_y = 1.5f;
+    s->mouse_return_roll = s->mouse_return_pitch = 1;
+    s->mouse_centering = s->mouse_centering_y = 3.0f;
+    s->mouse_yaw = 0.0f;
+    s->mouse_invert = 1;
     ps2_settings_default_bindings(s, 1, 1);
     s->deadzone = 0.0f;
     s->axis_scale = 1.33f;
@@ -312,6 +319,7 @@ void ps2_settings_native(ps2_settings *s) {
     s->post_stall = 0;
     s->auto_continue = 0;
     s->audio_output = 0;
+    s->mouse_flight = 0;
 }
 
 static float clampf(float v, float lo, float hi) {
@@ -319,6 +327,37 @@ static float clampf(float v, float lo, float hi) {
 }
 static int clampi(int v, int lo, int hi) {
     return v < lo ? lo : v > hi ? hi : v;
+}
+
+void ps2_mouse_axis(float *neg, float *pos, float mouse) {
+    /* Added to what the pad and keys hold, not put beside it: ps2_pad_stick lets
+     * the positive half win outright, so a controller resting a hair off centre
+     * would otherwise cancel the mouse going the other way. */
+    if (mouse == 0.0f) return;
+    float v = clampf(*pos - *neg + mouse, -1.0f, 1.0f);
+    *neg = v < 0.0f ? -v : 0.0f;
+    *pos = v > 0.0f ? v : 0.0f;
+}
+
+void ps2_mouse_yaw(const ps2_settings *s, float px, float *l2, float *r2) {
+    /* The game's rudder follows the pressure on the button.  The last bit of the
+     * spring's return is left out, so the button does not stay down. */
+    float v = fabsf(px) * s->mouse_yaw;
+    if (v < 0.05f) return;
+    float *b = px < 0.0f ? l2 : r2;
+    if (v > *b) *b = v > 1.0f ? 1.0f : v;
+}
+
+void ps2_mouse_stick_step(const ps2_settings *s, float *px, float *py, float dx, float dy, float dt) {
+    /* A virtual stick with a spring: the mouse pushes it, and it springs back to centre
+     * when the mouse stops.  Roll and pitch have their own gains, because the game answers
+     * a pitch push more gently than a roll push, and their own springs. */
+    float gx = 0.0025f * s->mouse_sens, gy = 0.0025f * s->mouse_sens_y;
+    float t = dt > 0.0f ? dt : 0.0f;
+    float keep_x = s->mouse_return_roll ? expf(-s->mouse_centering * t) : 1.0f;
+    float keep_y = s->mouse_return_pitch ? expf(-s->mouse_centering_y * t) : 1.0f;
+    *px = clampf((*px + dx * gx) * keep_x, -1.0f, 1.0f);
+    *py = clampf((*py + dy * gy * (s->mouse_invert ? 1.0f : -1.0f)) * keep_y, -1.0f, 1.0f);
 }
 
 static void sanitize(ps2_settings *s) {
@@ -380,6 +419,15 @@ static void sanitize(ps2_settings *s) {
     s->movie_fill = s->movie_fill != 0;
     s->pad_layout = clampi(s->pad_layout, PS2_LAYOUT_CLASSIC, PS2_LAYOUT_MODERN);
     s->check_updates = s->check_updates != 0;
+    s->mouse_flight = s->mouse_flight != 0;
+    s->mouse_sens = clampf(s->mouse_sens, 0.1f, 4.0f);
+    s->mouse_sens_y = clampf(s->mouse_sens_y, 0.1f, 6.0f);
+    s->mouse_return_roll = s->mouse_return_roll != 0;
+    s->mouse_return_pitch = s->mouse_return_pitch != 0;
+    s->mouse_centering = clampf(s->mouse_centering, 0.0f, 10.0f);
+    s->mouse_centering_y = clampf(s->mouse_centering_y, 0.0f, 10.0f);
+    s->mouse_yaw = clampf(s->mouse_yaw, 0.0f, 1.0f);
+    s->mouse_invert = s->mouse_invert != 0;
     for (int a = 0; a < PS2_ACT_COUNT; a++)
         for (int k = 0; k < PS2_BIND_SLOTS; k++) {
             int c = s->key[a][k];
@@ -464,6 +512,15 @@ static const cfg_field fields[] = {
     FI("game", "auto_continue", auto_continue, "1 load the latest save file at start-up, so Campaign offers Continue"),
     FI("game", "last_save_file", last_save_file, "the file last saved or loaded (0..2, -1 none yet)"),
     FF("display", "menu_scale", ui_scale, "0.5..3"),
+    FI("input", "mouse_flight", mouse_flight, "1 mouse movement pushes the left stick (pitch and roll)"),
+    FF("input", "mouse_roll_sensitivity", mouse_sens, "0.1..4 roll (mouse left and right); 1 is about 400 pixels for full deflection"),
+    FF("input", "mouse_pitch_sensitivity", mouse_sens_y, "0.1..6 pitch (mouse towards and away)"),
+    FI("input", "mouse_roll_return", mouse_return_roll, "1 the stick springs back to centre in roll"),
+    FF("input", "mouse_roll_return_speed", mouse_centering, "0..10 per second"),
+    FI("input", "mouse_pitch_return", mouse_return_pitch, "1 the stick springs back to centre in pitch"),
+    FF("input", "mouse_pitch_return_speed", mouse_centering_y, "0..10 per second"),
+    FF("input", "mouse_yaw", mouse_yaw, "0..1 how much mouse left and right also yaws (L2 and R2); 0 roll only"),
+    FI("input", "mouse_invert_pitch", mouse_invert, "1 mouse towards you raises the nose, 0 mouse away raises it"),
     FI("game", "post_stall", post_stall, "1 cobra and kulbit: below 550 km/h hold L1+R1 and pull back"),
     FI("input", "debug_views", debug_views, "1 F2 and F3 cycle the debugging depth views"),
     FI("input", "block_game_input_in_menu", block_input_in_menu, "1 on"),

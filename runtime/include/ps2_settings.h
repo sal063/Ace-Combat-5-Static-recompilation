@@ -98,6 +98,15 @@ typedef struct ps2_settings {
     int   game_169;      /* 1: keep the game's own screen option on 16:9 */
     int   movie_fill;    /* 1: story cutscenes fill the 16:9 frame */
     int   check_updates; /* ask GitHub at start whether a newer release exists */
+    int   mouse_flight;      /* 1: mouse movement pushes the left stick */
+    float mouse_sens;        /* roll (mouse left and right) */
+    float mouse_sens_y;      /* pitch (mouse towards and away) */
+    int   mouse_return_roll; /* 1: the stick springs back to centre in roll */
+    int   mouse_return_pitch;/* 1: and in pitch */
+    float mouse_centering;   /* roll: per second the stick springs back */
+    float mouse_centering_y; /* pitch */
+    float mouse_yaw;         /* 0..1: how much sideways movement also yaws; 0 = roll only */
+    int   mouse_invert;      /* 1 (default): mouse towards you raises the nose, as a stick does */
     int   key[PS2_ACT_COUNT][PS2_BIND_SLOTS];
     int   pad[PS2_ACT_COUNT][PS2_BIND_SLOTS];
     float deadzone;
@@ -131,6 +140,13 @@ enum { PS2_CFG_SWAPCHAIN = 1, PS2_CFG_WINDOW = 2, PS2_CFG_SAMPLER = 4,
 
 void ps2_settings_defaults(ps2_settings *s);
 void ps2_settings_native(ps2_settings *s);
+/* One step of the mouse "stick": dx, dy in pixels, dt in seconds; px, py stay in -1..1. */
+void ps2_mouse_stick_step(const ps2_settings *s, float *px, float *py, float dx, float dy, float dt);
+/* Adds the mouse stick (-1..1) to one stick axis held as its two halves, 0..1. */
+void ps2_mouse_axis(float *neg, float *pos, float mouse);
+/* Presses the game's yaw button on the mouse stick's side (L2 left, R2 right),
+ * by how far the stick is over. */
+void ps2_mouse_yaw(const ps2_settings *s, float px, float *l2, float *r2);
 void ps2_settings_game_to_43(void);   /* put the game's screen option on 4:3, once */
 void ps2_settings_default_bindings(ps2_settings *s, int keyboard, int pad);
 void ps2_settings_apply_preset(ps2_settings *s, int preset);

@@ -5468,9 +5468,12 @@ void ps2_video_select_gamepad(SDL_JoystickID id) {
     ps2_log("pad: %s selected", SDL_GetGamepadName(gamepad));
 }
 
-/* Mouse: buttons and wheel notches bound like keys.  Called from the video
- * thread only. */
+/* Mouse: buttons and wheel notches bound like keys, and (optionally) the mouse
+ * as a self-centring left stick.  Called from the video thread only. */
 static Uint64 wheel_until[2];        /* SDL_GetTicks() until which up / down reads as held */
+static float mouse_px, mouse_py;     /* the virtual stick, -1..1 */
+static int mouse_relative;
+static Uint64 mouse_last_ns;
 
 static void mouse_note_wheel(const SDL_MouseWheelEvent *w) {
     float y = w->direction == SDL_MOUSEWHEEL_FLIPPED ? -w->y : w->y;
@@ -5490,6 +5493,26 @@ static int mouse_bind_down(int code, SDL_MouseButtonFlags mb) {
     return (mb & SDL_BUTTON_MASK(code - PS2_KEYBIND_MOUSE_BASE)) != 0;
 }
 
+/* Keeps relative mouse mode in step with whether the mouse is flying the jet,
+ * and advances the virtual stick. */
+static void mouse_flight_service(int active) {
+    if (active != mouse_relative) {
+        mouse_relative = active;
+        SDL_SetWindowRelativeMouseMode(window, active != 0);
+        mouse_px = mouse_py = 0.0f;
+        mouse_last_ns = 0;
+        float dx, dy;
+        SDL_GetRelativeMouseState(&dx, &dy);       /* drop what built up before */
+    }
+    if (!active) return;
+    Uint64 now = SDL_GetTicksNS();
+    float dt = mouse_last_ns ? (float)(now - mouse_last_ns) * 1e-9f : 0.0f;
+    float dx, dy;
+    mouse_last_ns = now;
+    SDL_GetRelativeMouseState(&dx, &dy);
+    ps2_mouse_stick_step(&ps2_cfg, &mouse_px, &mouse_py, dx, dy, dt);
+}
+
 static void poll_input(void) {
     const bool *keys = window_hidden ? NULL : SDL_GetKeyboardState(NULL);
     ps2_pad_state st;
@@ -5502,6 +5525,7 @@ static void poll_input(void) {
     st.lx = st.ly = st.rx = st.ry = PS2_PAD_ANALOG_NEUTRAL;
     int blocked = ps2_ui_blocks_game_input() || ps2_ui_visible();
     int mouse_ok = mouse_in_game(blocked);
+    mouse_flight_service(mouse_ok && ps2_cfg.mouse_flight);
     if (ps2_ui_blocks_game_input()) { ps2_pad_publish(0, &st); return; }
     SDL_MouseButtonFlags mb = mouse_ok ? SDL_GetMouseState(NULL, NULL) : 0;
 
@@ -5522,6 +5546,11 @@ static void poll_input(void) {
             }
         }
         value[act] = v;
+    }
+    if (mouse_relative) {
+        ps2_mouse_axis(&value[PS2_ACT_LS_LEFT], &value[PS2_ACT_LS_RIGHT], mouse_px);
+        ps2_mouse_axis(&value[PS2_ACT_LS_UP], &value[PS2_ACT_LS_DOWN], mouse_py);
+        ps2_mouse_yaw(&ps2_cfg, mouse_px, &value[PS2_ACT_L2], &value[PS2_ACT_R2]);
     }
     if (gamepad && SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_LEFT_STICK)
         && SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_RIGHT_STICK))

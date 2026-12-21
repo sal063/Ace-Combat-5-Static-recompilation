@@ -162,6 +162,8 @@ You can rebind all of it in the settings menu.
 
 Mouse buttons and the wheel can be bound like keys.
 
+**Fly with the mouse** (experimental, off by default) makes mouse movement push the left stick, which springs back to centre; **Yaw with roll** can add rudder to sideways movement. Sensitivity, pitch direction, and the spring back (separate for roll and pitch) are in the Keyboard tab.
+
 Other keys:
 
 - **F4**, or clicking both sticks together, opens and closes the settings menu
