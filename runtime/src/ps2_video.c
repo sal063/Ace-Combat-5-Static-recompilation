@@ -438,6 +438,63 @@ static void *swap_ptr;
 static u32 swap_w, swap_h;
 
 static VkPhysicalDeviceMemoryProperties memprops;
+static u32 vram_heap;                /* the largest device-local heap */
+static int has_mem_budget;           /* VK_EXT_memory_budget */
+
+/* What the system allows this program on that heap, and what it uses. */
+static void mem_budget(VkDeviceSize *budget, VkDeviceSize *usage) {
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT mb;
+    VkPhysicalDeviceMemoryProperties2 mp;
+    memset(&mb, 0, sizeof mb);
+    mb.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
+    memset(&mp, 0, sizeof mp);
+    mp.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
+    mp.pNext = &mb;
+    vkGetPhysicalDeviceMemoryProperties2(phys, &mp);
+    *budget = mb.heapBudget[vram_heap];
+    *usage = mb.heapUsage[vram_heap];
+    {   /* Developer builds: pretend the system allows less, to test the watch. */
+        static long fake = -1;
+        if (fake < 0) {
+            const char *e = getenv("PS2_VK_FAKE_BUDGET_MB");
+            fake = e && *e ? atol(e) : 0;
+        }
+        if (fake > 0) *budget = (VkDeviceSize)fake << 20;
+    }
+}
+
+/* About once a second: keep this program's graphics memory under 85% of what
+ * the system allows it, which moves with what other programs hold. When it
+ * would go over, HD textures are held to what fits (the store drops the ones
+ * not drawn lately); when memory frees up the limit is lifted again. */
+static void vk_memory_watch(void) {
+    static u32 n;
+    VkDeviceSize budget, usage;
+    ps2_texhd_status hd;
+    if (!has_mem_budget || (n++ % 60u)) return;
+    mem_budget(&budget, &usage);
+    if (!budget) return;
+    ps2_texhd_get_status(&hd);
+    double target = (double)budget * 0.85, held = hd.resident_mb * 1048576.0;
+    double cap = held + (target - (double)usage);
+    u32 cap_mb = cap <= 128.0 * 1048576.0 ? 128u : (u32)(cap / 1048576.0);
+    int want = ps2_cfg.texture_budget_mb < 0 ? ps2_texhd_auto_budget_mb()
+                                             : ps2_cfg.texture_budget_mb;
+    u32 was = ps2_texhd_pressure_mb();
+    if (cap_mb < (u32)want) {
+        ps2_texhd_set_pressure_mb(cap_mb);
+        if (!was || cap_mb + 256u < was)
+            ps2_log("vk: graphics memory short (%u of %u MB allowed in use); "
+                    "HD textures held to %u MB", (u32)(usage >> 20),
+                    (u32)(budget >> 20), cap_mb);
+    } else if (was) {
+        ps2_texhd_set_pressure_mb(0);
+        ps2_log("vk: graphics memory available again (%u of %u MB in use); "
+                "HD texture limit lifted", (u32)(usage >> 20), (u32)(budget >> 20));
+    }
+}
+
+
 static int vk_ready;
 static int rendering_open;
 
@@ -1619,7 +1676,8 @@ static int vk_init(void) {
     VkQueueFamilyProperties qprops[16];
     const char *const *sdl_exts;
     Uint32 nsdl = 0;
-    const char *dev_exts[1] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
+    const char *dev_exts[2] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME,
+                                VK_EXT_MEMORY_BUDGET_EXTENSION_NAME };
     float prio = 1.0f;
     VkDescriptorPoolSize psz;
     VkDescriptorPoolCreateInfo pci;
@@ -1679,6 +1737,38 @@ static int vk_init(void) {
                 VK_VERSION_PATCH(pr.apiVersion));
     }
     vkGetPhysicalDeviceMemoryProperties(phys, &memprops);
+    {   /* For the automatic HD texture memory (texture_budget_mb = -1). */
+        VkPhysicalDeviceProperties pr;
+        VkDeviceSize vram = 0;
+        VkExtensionProperties ext[256];
+        u32 next = 256;
+        vkGetPhysicalDeviceProperties(phys, &pr);
+        for (u32 i = 0; i < memprops.memoryHeapCount; i++)
+            if ((memprops.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+                && memprops.memoryHeaps[i].size > vram) {
+                vram = memprops.memoryHeaps[i].size;
+                vram_heap = i;
+            }
+        if (vkEnumerateDeviceExtensionProperties(phys, NULL, &next, ext) >= 0)
+            for (u32 i = 0; i < next; i++)
+                if (!strcmp(ext[i].extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME))
+                    has_mem_budget = 1;
+        ps2_texhd_vram_mb = (u32)(vram >> 20);
+        ps2_texhd_vram_shared = pr.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+        ps2_settings_set_gpu(ps2_texhd_vram_shared);
+        if (has_mem_budget) {
+            VkDeviceSize b = 0, u = 0;
+            mem_budget(&b, &u);
+            ps2_texhd_os_budget_mb = (u32)(b >> 20);
+        }
+        ps2_log("vk: graphics memory %u MB%s, %u MB of it allowed to this program%s",
+                ps2_texhd_vram_mb, ps2_texhd_vram_shared ? " (shared, integrated)" : "",
+                ps2_texhd_os_budget_mb, has_mem_budget ? "" : " (driver does not say)");
+        if (ps2_cfg.texture_budget_mb < 0)
+            ps2_log("vk: HD texture memory automatic: %d MB", ps2_texhd_auto_budget_mb());
+        else
+            ps2_log("vk: HD texture memory set to %d MB", ps2_cfg.texture_budget_mb);
+    }
 
     nq = 16;
     vkGetPhysicalDeviceQueueFamilyProperties(phys, &nq, qprops);
@@ -1744,7 +1834,7 @@ static int vk_init(void) {
     dci.pNext = &f2;
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;
-    dci.enabledExtensionCount = 1;
+    dci.enabledExtensionCount = has_mem_budget ? 2u : 1u;
     dci.ppEnabledExtensionNames = dev_exts;
     VKCHK(vkCreateDevice(phys, &dci, NULL, &dev));
     vkGetDeviceQueue(dev, qfamily, 0, &queue);
@@ -4240,6 +4330,7 @@ static void hd_pump(VkCommandBuffer cmd, u32 slot) {
                     rep.terrain_matched, rep.terrain_hits, rep.terrain_lookups);
         ps2_gs_ground_report();
     }
+    vk_memory_watch();
     ps2_texhd_new_frame();
     if (ps2_cfg.texture_replacements)
         for (u32 i = 0; i < rep_ndraws; i++) {

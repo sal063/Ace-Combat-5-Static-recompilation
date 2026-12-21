@@ -136,8 +136,8 @@ typedef struct {
 static const preset_def presets[4] = {
      { 1, PS2_TEXFILTER_GAME,  0, 1, 0, PS2_SCALE_BILINEAR, 0.00f },
      { 2, PS2_TEXFILTER_GAME,  4, 1, 0, PS2_SCALE_BILINEAR, 0.00f },
-     { 3, PS2_TEXFILTER_GAME,  8, 1, 0, PS2_SCALE_SHARP,    0.20f },
-     { 4, PS2_TEXFILTER_GAME, 16, 1, 0, PS2_SCALE_SHARP,    0.20f },
+     { 3, PS2_TEXFILTER_GAME,  8, 1, 1, PS2_SCALE_SHARP,    0.20f },
+     { 4, PS2_TEXFILTER_GAME, 16, 1, 1, PS2_SCALE_SHARP,    0.20f },
 };
 
 void ps2_settings_apply_preset(ps2_settings *s, int preset) {
@@ -152,6 +152,22 @@ void ps2_settings_apply_preset(ps2_settings *s, int preset) {
     s->fxaa         = p->fxaa;
     s->scale_filter = p->scale_filter;
     s->sharpen      = p->sharpen;
+}
+
+static int gpu_integrated = -1;       /* -1 until the renderer says */
+
+int ps2_settings_auto_preset(void) {
+    return gpu_integrated < 0 ? -1 : gpu_integrated ? PS2_PRESET_MEDIUM : PS2_PRESET_HIGH;
+}
+
+void ps2_settings_set_gpu(int integrated) {
+    gpu_integrated = integrated != 0;
+    if (!ps2_cfg.graphics_auto) return;
+    ps2_settings_apply_preset(&ps2_cfg, ps2_settings_auto_preset());
+    ps2_cfg.deband = !gpu_integrated;
+    ps2_log("settings: graphics chosen for this %s: %s preset",
+            integrated ? "integrated graphics chip" : "graphics card",
+            integrated ? "Medium (2x)" : "High (3x)");
 }
 
 int ps2_settings_preset_matches(const ps2_settings *s) {
@@ -183,9 +199,9 @@ void ps2_settings_defaults(ps2_settings *s) {
     s->small_date_copies = 0;
     s->skip_tex_decode = 0;
     s->ao = 1;
-    s->ao_strength = 0.4f;
+    s->ao_strength = 0.25f;
     s->texture_replacements = 1;
-    s->texture_budget_mb = 512;
+    s->texture_budget_mb = -1;   /* automatic, from the graphics card's memory */
     s->texture_max_scale = 4;
     s->record_seen_textures = 0;
     s->texture_pack_autoscan = 0;
@@ -195,6 +211,16 @@ void ps2_settings_defaults(ps2_settings *s) {
     s->debug_views = 0;
     s->window_h = 896;
     s->aspect = PS2_ASPECT_STRETCH;
+    /* Release defaults: High (3x), borderless fullscreen, and normal debanding
+     * except on integrated graphics. */
+    ps2_settings_apply_preset(s, PS2_PRESET_HIGH);
+    /* ...or Medium on integrated graphics: graphics_auto re-picks at each
+     * start from the chip in use, until a graphics option is changed. */
+    s->graphics_auto = 1;
+    if (ps2_settings_auto_preset() >= 0)
+        ps2_settings_apply_preset(s, ps2_settings_auto_preset());
+    s->window_mode = PS2_WIN_BORDERLESS;
+    s->deband = gpu_integrated <= 0;
     s->aspect_custom = 16.0f / 9.0f;
     s->hud_layout = PS2_HUD_CENTERED;
     s->present_mode = PS2_PRESENT_MAILBOX;
@@ -239,7 +265,8 @@ static void sanitize(ps2_settings *s) {
     s->ao = clampi(s->ao, 0, 2);
     s->ao_strength = clampf(s->ao_strength, 0.0f, 1.0f);
     s->texture_replacements = clampi(s->texture_replacements, 0, 1);
-    s->texture_budget_mb = clampi(s->texture_budget_mb, 0, 4096);
+    s->texture_budget_mb = clampi(s->texture_budget_mb, -1, 16384);
+    s->graphics_auto = s->graphics_auto != 0;
     s->texture_max_scale = clampi(s->texture_max_scale, 1, 4);
     s->record_seen_textures = clampi(s->record_seen_textures, 0, 1);
     s->texture_pack_autoscan = clampi(s->texture_pack_autoscan, 0, 1);
@@ -286,6 +313,8 @@ typedef struct {
 
 static const cfg_field fields[] = {
     FI("graphics", "preset", preset, "0 low, 1 medium, 2 high, 3 ultra, 4 custom"),
+    FI("graphics", "graphics_auto", graphics_auto,
+       "1 pick the preset from the graphics chip at each start (High on a card with its own memory, Medium on integrated graphics); 0 keep the settings here"),
     FI("graphics", "internal_resolution", internal_res, "0 auto (cover the window), 1 native 640x448, 2..8 times that"),
     FI("graphics", "texture_filter", tex_filter, "0 as the game asks, 1 force nearest, 2 force bilinear"),
     FI("graphics", "anisotropy", anisotropy, "0 off, 2, 4, 8 or 16"),
@@ -310,7 +339,7 @@ static const cfg_field fields[] = {
     FI("graphics", "texture_replacements", texture_replacements,
        "1 use the files in texture_replacements"),
     FI("graphics", "texture_budget_mb", texture_budget_mb,
-       "memory for replacements larger than the original, 0..4096 MB; 0 off"),
+       "memory for replacements larger than the original: -1 automatic (most of the graphics card's memory), 0 off, or 1..16384 MB"),
     FI("graphics", "texture_max_scale", texture_max_scale,
        "shrink larger replacements to this many times the original: 1, 2, or 4"),
     FI("graphics", "record_seen_textures", record_seen_textures,
@@ -507,6 +536,7 @@ void ps2_settings_load(void) {
         log_summary("no settings file, defaults");
         return;
     }
+    ps2_cfg.graphics_auto = 0;        /* a file without the key keeps its graphics */
     while (fgets(line, sizeof line, f)) {
         char *p, *eq, *key, *val, *c;
         c = strpbrk(line, ";#");
@@ -565,6 +595,11 @@ void ps2_settings_save(void) {
     FILE *f;
     if (cfg_file_disabled) return;
     atomic_store(&cfg_save_pending, 0);
+    /* A graphics option changed by hand ends the automatic choice. */
+    if (ps2_cfg.graphics_auto && ps2_settings_auto_preset() >= 0
+        && (ps2_settings_preset_matches(&ps2_cfg) != ps2_settings_auto_preset()
+            || ps2_cfg.deband != !gpu_integrated))
+        ps2_cfg.graphics_auto = 0;
     path = ps2_settings_path();
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
     f = fopen(tmp, "w");

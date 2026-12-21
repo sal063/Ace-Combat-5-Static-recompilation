@@ -41,6 +41,7 @@ typedef struct {
     size_t bytes;
     int state;
     int refused;                      /* counted in over_budget */
+    u8 gpu_fails;                     /* GPU allocations that failed */
     u32 last_used, retry_at;
     u8 *pixels;
     void *gpu;
@@ -96,11 +97,51 @@ static int env_int(const char *name, int fallback) {
     return e && *e ? atoi(e) : fallback;
 }
 
+u32 ps2_texhd_vram_mb;
+int ps2_texhd_vram_shared;
+u32 ps2_texhd_os_budget_mb;
+static u32 pressure_mb;               /* 0: none */
+
+/* Automatic budget. A card with its own memory: all of it but a reserve for
+ * the game's render targets, the desktop, and other programs (2 GB or a fifth,
+ * whichever is larger), and at most three quarters of what Windows allows this
+ * program (the figure games show as "available"). Integrated graphics share
+ * the computer's memory: a quarter of what they report, at most 2 GB. 512 MB
+ * until the size is known. Pixels are freed once on the GPU, so this is
+ * graphics memory only. While memory is short the renderer lowers it further
+ * (ps2_texhd_set_pressure_mb). */
+int ps2_texhd_auto_budget_mb(void) {
+    u32 v = ps2_texhd_vram_mb, mb, reserve;
+    if (!v) return 512;
+    if (ps2_texhd_vram_shared) {
+        mb = v / 4u > 2048u ? 2048u : v / 4u;
+    } else {
+        reserve = v / 5u > 2048u ? v / 5u : 2048u;
+        mb = v > reserve ? v - reserve : 0u;
+    }
+    if (ps2_texhd_os_budget_mb && mb > ps2_texhd_os_budget_mb / 4u * 3u)
+        mb = ps2_texhd_os_budget_mb / 4u * 3u;
+    if (mb < 256u) mb = 256u;
+    if (mb > 16384u) mb = 16384u;
+    return (int)mb;
+}
+
 static size_t budget_bytes(void) {
     static int over = -2;
     if (over == -2) over = env_int("PS2_TEXREP_BUDGET_MB", -1);
     int mb = over >= 0 ? over : ps2_cfg.texture_budget_mb;
-    return (size_t)(mb < 0 ? 0 : mb) << 20;
+    if (mb < 0) mb = ps2_texhd_auto_budget_mb();
+    u32 p = __atomic_load_n(&pressure_mb, __ATOMIC_RELAXED);
+    if (p && (u32)mb > p) mb = (int)p;
+    return (size_t)mb << 20;
+}
+
+void ps2_texhd_set_pressure_mb(u32 mb) {
+    __atomic_store_n(&pressure_mb, mb, __ATOMIC_RELAXED);
+}
+
+u32 ps2_texhd_pressure_mb(void) {
+    return __atomic_load_n(&pressure_mb, __ATOMIC_RELAXED);
 }
 
 static u32 max_scale(void) {
@@ -635,7 +676,7 @@ void ps2_texhd_new_frame(void) {
     pthread_mutex_lock(&lock);
     if (!(frame_no % 30u)) sample_use_locked();
     frame_no++;
-    /* The budget was lowered in the menu. */
+    /* The budget was lowered in the menu, or graphics memory is short. */
     if (resident_bytes > budget_bytes() && !(frame_no % 30u)) {
         for (u32 i = 0; i < nassets && used_bytes > budget_bytes(); i++)
             if (assets[i].state == ST_RESIDENT
@@ -727,6 +768,19 @@ void ps2_texhd_upload_done(ps2_texhd_upload *u, void *gpu) {
         resident_bytes += a->bytes;
         resident_n++;
         st.loads++;
+    } else if (++a->gpu_fails < 3u) {
+        /* Most likely graphics memory ran out: hold the store to 90% of what
+         * it has now, which drops textures not drawn lately, and try this one
+         * again in 5 seconds. The memory watch lifts the limit when memory
+         * frees up. */
+        u32 cap = (u32)((resident_bytes / 10u * 9u) >> 20);
+        if (cap < 128u) cap = 128u;
+        u32 p = ps2_texhd_pressure_mb();
+        if (!p || cap < p) ps2_texhd_set_pressure_mb(cap);
+        ps2_log("texhd: a GPU allocation failed (%u MB held); holding HD textures "
+                "to %u MB and trying again", (u32)(resident_bytes >> 20), cap);
+        release_locked(a, ST_IDLE);
+        a->retry_at = frame_no + 300u;
     } else {
         st.failed++;
         release_locked(a, ST_FAILED);

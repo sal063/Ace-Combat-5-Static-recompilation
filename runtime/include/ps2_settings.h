@@ -35,6 +35,7 @@ enum { PS2_HUD_STRETCHED, PS2_HUD_CENTERED };
 
 typedef struct ps2_settings {
     int   preset;
+    int   graphics_auto;   /* preset picked from the graphics card at each start */
     int   internal_res;
     int   tex_filter;
     int   anisotropy;
@@ -114,6 +115,11 @@ void ps2_settings_defaults(ps2_settings *s);
 void ps2_settings_default_bindings(ps2_settings *s, int keyboard, int pad);
 void ps2_settings_apply_preset(ps2_settings *s, int preset);
 int  ps2_settings_preset_matches(const ps2_settings *s);
+/* The renderer says which kind of graphics chip it uses (1 integrated). With
+ * graphics_auto on, this applies High on a card with its own memory and
+ * Medium on integrated graphics; later defaults (Reset) follow it too. */
+void ps2_settings_set_gpu(int integrated);
+int  ps2_settings_auto_preset(void);   /* the preset that picks, or -1 */
 void ps2_settings_load(void);
 void ps2_settings_save(void);
 int  ps2_settings_save_pending(void);

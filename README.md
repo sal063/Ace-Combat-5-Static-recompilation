@@ -210,6 +210,8 @@ These are in the settings menu (F4).
 
 **Debanding** smooths the faint stripes in skies and haze.
 
+The graphics preset follows your graphics chip at each start: High on a card with its own memory, Medium on integrated graphics. Debanding is on only with a card. Picking a preset or changing a graphics option keeps your choice instead.
+
 ## Optional: recompile the VU1 microprograms as well
 
 The PS2's VU1 runs small vector programs that the game uploads to it while it's running. They aren't in the executable as code, so `ps2recomp` never sees them. The ones the native renderer has replaced never run at all, and by default the runtime interprets the rest. You can record the ones the game really uses and compile those to C too, which is faster for whatever the native renderer doesn't cover yet.

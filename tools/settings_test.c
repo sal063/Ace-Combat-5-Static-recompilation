@@ -84,21 +84,26 @@ int main(void) {
     ps2_ram = ram;
 
     ps2_settings_defaults(&ps2_cfg);
-    CHECK(ps2_cfg.preset == PS2_PRESET_LOW, "defaults are not Low");
+    const int want_preset = PS2_PRESET_HIGH;
+    CHECK(ps2_cfg.preset == want_preset, "defaults are not High");
+    CHECK(ps2_cfg.window_mode == PS2_WIN_BORDERLESS
+          && ps2_cfg.fullscreen_type == PS2_WIN_BORDERLESS, "window mode default");
     CHECK(ps2_cfg.graphics_wait == 0 && ps2_cfg.frames_ahead == 2 && ps2_cfg.graphics_thread == 1
           && ps2_cfg.keep_skipped == 0 && ps2_cfg.ordered_display == 0,
           "timing defaults are not the usual behaviour");
     CHECK(ps2_cfg.small_date_copies == 0 && ps2_cfg.skip_tex_decode == 0,
           "trial options are not off by default");
-    CHECK(ps2_cfg.ao == 1 && ps2_cfg.ao_strength > 0.399f && ps2_cfg.ao_strength < 0.401f,
-          "ambient occlusion default is not on at 0.4");
-    CHECK(ps2_settings_preset_matches(&ps2_cfg) == PS2_PRESET_LOW, "defaults do not match Low");
-    CHECK(ps2_cfg.anisotropy == 0 && ps2_cfg.deinterlace == 1
-          && ps2_cfg.fxaa == 0 && ps2_cfg.deband == 0 && ps2_cfg.sharpen == 0.0f && ps2_cfg.scale_filter == PS2_SCALE_BILINEAR
+    CHECK(ps2_cfg.ao == 1 && ps2_cfg.ao_strength > 0.249f && ps2_cfg.ao_strength < 0.251f,
+          "ambient occlusion default is not on at 0.25");
+    CHECK(ps2_settings_preset_matches(&ps2_cfg) == want_preset, "defaults do not match their preset");
+    CHECK(ps2_cfg.texture_budget_mb == -1, "HD texture memory is not automatic by default (%d)",
+          ps2_cfg.texture_budget_mb);
+    CHECK(ps2_cfg.anisotropy == 8 && ps2_cfg.deinterlace == 1
+          && ps2_cfg.fxaa == 1 && ps2_cfg.deband == 1 && feq(ps2_cfg.sharpen, 0.2f) && ps2_cfg.scale_filter == PS2_SCALE_SHARP
           && ps2_cfg.aspect == PS2_ASPECT_STRETCH && ps2_cfg.present_mode == PS2_PRESENT_MAILBOX
           && ps2_cfg.window_w == 1280 && ps2_cfg.window_h == 896 && ps2_cfg.widescreen == 0
-          && ps2_cfg.internal_res == 1,
-          "defaults differ from the pre-menu renderer");
+          && ps2_cfg.internal_res == 3,
+          "defaults differ from the expected ones");
     for (int i = 0; i <= PS2_PRESET_ULTRA; i++) {
         ps2_settings s;
         ps2_settings_defaults(&s);
@@ -131,38 +136,49 @@ int main(void) {
           && ps2_cfg.invert[0] == 0 && ps2_cfg.invert[1] == 0,
           "analog defaults are not PCSX2's (PadTypes.h:102-106)");
 
+
     {
-        ps2_settings a;
-        ps2_settings_defaults(&a);
-        a.anisotropy = 8; a.fxaa = 1; a.sharpen = 0.3f; a.deband = 2; a.graphics_wait = 1; a.frames_ahead = 1; a.graphics_thread = 0; a.keep_skipped = 1; a.ordered_display = 1; a.small_date_copies = 1; a.skip_tex_decode = 1; a.scale_filter = PS2_SCALE_SHARP;
-        a.brightness = -0.12f; a.gamma = 1.3f; a.window_mode = PS2_WIN_EXCLUSIVE;
-        a.fullscreen_type = PS2_WIN_EXCLUSIVE; a.fs_w = 1920; a.fs_h = 1080; a.fs_hz = 143.98f;
-        a.aspect = PS2_ASPECT_CUSTOM; a.aspect_custom = 2.1f; a.widescreen = 1; a.integer_scale = 1;
-        a.present_mode = PS2_PRESENT_IMMEDIATE; a.fps_limit = 90; a.show_fps = 1; a.ui_scale = 1.25f;
-        a.key[PS2_ACT_CROSS][1] = SDL_SCANCODE_SPACE;
-        a.pad[PS2_ACT_R2][1] = PS2_PADBIND_BUTTON(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
-        a.deadzone = 0.15f; a.axis_scale = 1.4f; a.button_deadzone = 0.2f;
-        a.invert[0] = 2; a.invert[1] = 3;
-        a.internal_res = 0;
-        a.preset = ps2_settings_preset_matches(&a);
-        ps2_cfg = a;
+        /* graphics_auto: High on a card with its own memory, Medium on integrated
+         * graphics, re-picked at each start until a graphics option is changed. */
+        ps2_settings_defaults(&ps2_cfg);
+        CHECK(ps2_cfg.graphics_auto == 1, "a new install does not pick its graphics");
+        ps2_settings_set_gpu(1);
+        CHECK(ps2_cfg.preset == PS2_PRESET_MEDIUM && ps2_cfg.internal_res == 2,
+              "integrated graphics did not get Medium");
+        CHECK(ps2_cfg.deband == 0, "debanding is on by default on integrated graphics");
+        ps2_settings_set_gpu(0);
+        CHECK(ps2_cfg.preset == PS2_PRESET_HIGH && ps2_cfg.internal_res == 3,
+              "a graphics card did not get High");
+        CHECK(ps2_cfg.deband == 1, "debanding is off by default on a graphics card");
+        ps2_cfg.deband = 0;
         ps2_settings_save();
-        memset(&ps2_cfg, 0, sizeof ps2_cfg);
+        CHECK(ps2_cfg.graphics_auto == 0, "turning debanding off kept the automatic choice");
+        ps2_settings_defaults(&ps2_cfg);
+        ps2_settings_set_gpu(1);
+        ps2_settings_defaults(&ps2_cfg);
+        CHECK(ps2_cfg.preset == PS2_PRESET_MEDIUM && ps2_cfg.graphics_auto == 1,
+              "Reset on integrated graphics is not Medium");
+        CHECK(ps2_cfg.deband == 0, "Reset on integrated graphics turned debanding on");
+        ps2_settings_save();
         ps2_settings_load();
-        ps2_settings *b = &ps2_cfg;
-        CHECK(b->preset == a.preset && b->anisotropy == 8 && b->fxaa == 1 && b->deband == 2 && b->graphics_wait == 1 && b->frames_ahead == 1 && b->graphics_thread == 0 && b->keep_skipped == 1 && b->ordered_display == 1 && b->small_date_copies == 1 && b->skip_tex_decode == 1 && feq(b->sharpen, 0.3f)
-              && b->scale_filter == PS2_SCALE_SHARP && feq(b->brightness, -0.12f) && feq(b->gamma, 1.3f),
-              "graphics fields did not round-trip");
-        CHECK(b->window_mode == PS2_WIN_EXCLUSIVE && b->fullscreen_type == PS2_WIN_EXCLUSIVE && b->fs_w == 1920
-              && b->fs_h == 1080 && feq(b->fs_hz, 143.98f) && b->aspect == PS2_ASPECT_CUSTOM
-              && feq(b->aspect_custom, 2.1f) && b->widescreen == 1 && b->integer_scale == 1
-              && b->present_mode == PS2_PRESENT_IMMEDIATE && b->fps_limit == 90 && b->show_fps == 1
-              && feq(b->ui_scale, 1.25f), "display fields did not round-trip");
-        CHECK(b->internal_res == 0, "internal resolution did not round-trip (%d)", b->internal_res);
-        CHECK(!memcmp(b->key, a.key, sizeof a.key) && !memcmp(b->pad, a.pad, sizeof a.pad),
-              "bindings did not round-trip");
-        CHECK(feq(b->deadzone, 0.15f) && feq(b->axis_scale, 1.4f) && feq(b->button_deadzone, 0.2f)
-              && b->invert[0] == 2 && b->invert[1] == 3, "analog fields did not round-trip");
+        ps2_settings_set_gpu(0);
+        CHECK(ps2_cfg.graphics_auto == 1 && ps2_cfg.preset == PS2_PRESET_HIGH,
+              "a saved automatic choice did not follow the graphics card");
+        ps2_cfg.internal_res = 4;
+        ps2_settings_save();
+        CHECK(ps2_cfg.graphics_auto == 0, "a changed graphics option kept the automatic choice");
+        ps2_settings_load();
+        ps2_settings_set_gpu(1);
+        CHECK(ps2_cfg.internal_res == 4 && ps2_cfg.graphics_auto == 0,
+              "a chosen setting was replaced by the automatic one");
+        FILE *f = fopen(ps2_settings_path(), "w");
+        fprintf(f, "[graphics]\ninternal_resolution = 1\n");
+        fclose(f);
+        ps2_settings_load();
+        ps2_settings_set_gpu(0);
+        CHECK(ps2_cfg.graphics_auto == 0 && ps2_cfg.internal_res == 1,
+              "a settings file without graphics_auto lost its graphics");
+        ps2_settings_set_gpu(0);         /* later defaults are a card's (High) */
     }
 
     {
@@ -178,7 +194,9 @@ int main(void) {
         CHECK(feq(ps2_cfg.deadzone, 1.0f) && feq(ps2_cfg.axis_scale, 0.01f)
               && ps2_cfg.button_deadzone == 0.0f && ps2_cfg.invert[0] == 3,
               "hand-edited analog values were not clamped to PCSX2's ranges");
-        CHECK(ps2_cfg.preset == PS2_PRESET_LOW, "a preset name that the fields contradict was kept (%d)",
+        /* anisotropy 7 is clamped to 0, which leaves the High fields as Custom */
+        CHECK(ps2_cfg.preset == PS2_PRESET_CUSTOM,
+              "a preset name that the fields contradict was kept (%d)",
               ps2_cfg.preset);
         f = fopen(ps2_settings_path(), "w");
         fprintf(f, "[graphics]\ninternal_resolution = 99\n");

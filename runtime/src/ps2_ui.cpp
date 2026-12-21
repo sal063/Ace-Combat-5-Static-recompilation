@@ -446,14 +446,13 @@ void present_controls() {
 struct PresetInfo { const char *name, *blurb; };
 const PresetInfo PRESETS[4] = {
     { "Low",    "The PS2's native 640x448 with plain bilinear scaling to the window -- the "
-                "renderer as it was before this menu. Lightest on the GPU; the one for "
-                "integrated graphics." },
+                "renderer as it was before this menu. Lightest on the GPU." },
     { "Medium", "2x internal resolution (1280x896) for clean edges, lines and effects, and "
                 "4x anisotropic filtering." },
     { "High",   "3x internal resolution (1920x1344), 8x anisotropic filtering, sharp-bilinear "
-                "scaling and light sharpening." },
+                "scaling, FXAA, and light sharpening." },
     { "Ultra",  "4x internal resolution (2560x1792), averaged down to the window for "
-                "anti-aliasing, 16x anisotropic filtering and light sharpening. Uses the "
+                "anti-aliasing, FXAA, 16x anisotropic filtering, and light sharpening. Uses the "
                 "most video memory." },
 };
 
@@ -535,12 +534,18 @@ void tab_quick() {
         }
         if (ImGui::Button(PRESETS[i].name, ImVec2(w, h))) {
             ps2_settings_apply_preset(&ps2_cfg, i);
+            ps2_cfg.graphics_auto = 0;
             changed(PS2_CFG_SAMPLER);
         }
         if (sel) ImGui::PopStyleColor(2);
         ImGui::SetItemTooltip("%s", PRESETS[i].blurb);
         if (i > PS2_PRESET_LOW) ImGui::SameLine();
     }
+    if (ps2_cfg.graphics_auto)
+        ImGui::TextWrapped("Chosen for this graphics chip at each start: High on a card with "
+                           "its own memory, Medium on integrated graphics. Debanding is on only with "
+                           "a card. Picking a preset or changing a graphics option keeps your "
+                           "choice instead.");
     if (ps2_cfg.preset == PS2_PRESET_CUSTOM)
         ImGui::TextWrapped("Custom: options have been changed individually on the other tabs.");
     else
@@ -996,13 +1001,32 @@ void tab_textures() {
         if (rep.terrain_files)
             ImGui::Text("%u ground tiles, %u seen in game", rep.terrain_files,
                         rep.terrain_matched);
-        if (ImGui::SliderInt("HD texture memory", &ps2_cfg.texture_budget_mb, 0, 2048,
-                             "%d MB"))
-            changed(0);
-        help("The most graphics memory used for replacements larger than the original. "
-             "On this kind of graphics chip it comes out of the computer's own memory. "
-             "When full, textures not drawn for a few seconds make room; anything that "
-             "still does not fit is drawn with the original. 0 turns larger ones off.");
+        {   bool autob = ps2_cfg.texture_budget_mb < 0;
+            if (ImGui::Checkbox("Automatic HD texture memory", &autob)) {
+                ps2_cfg.texture_budget_mb = autob ? -1 : ps2_texhd_auto_budget_mb();
+                changed(0);
+            }
+            help("Uses most of the graphics card's own memory for replacements larger "
+                 "than the original: all but 2 GB or a fifth, whichever is larger, and "
+                 "at most three quarters of what Windows allows the game. Integrated "
+                 "graphics share the computer's memory, so they get a quarter of it, at "
+                 "most 2 GB. While other programs leave too little, textures not drawn "
+                 "lately are dropped (with any amount). Untick to set the amount yourself.");
+            if (autob) {
+                ImGui::Text("HD texture memory: %d MB (graphics memory %u MB%s)",
+                            ps2_texhd_auto_budget_mb(), ps2_texhd_vram_mb,
+                            ps2_texhd_vram_shared ? ", shared" : "");
+            } else {
+                if (ImGui::SliderInt("HD texture memory", &ps2_cfg.texture_budget_mb, 0,
+                                     16384, "%d MB"))
+                    changed(0);
+                help("The most graphics memory used for replacements larger than the "
+                     "original. On integrated graphics it comes out of the computer's own "
+                     "memory. When full, textures not drawn for a few seconds make room; "
+                     "anything that still does not fit is drawn with the original. "
+                     "0 turns larger ones off.");
+            }
+        }
         {
             const char *sizes[] = { "Original size", "Up to 2x", "Up to 4x (full)" };
             int sel = ps2_cfg.texture_max_scale >= 4 ? 2
