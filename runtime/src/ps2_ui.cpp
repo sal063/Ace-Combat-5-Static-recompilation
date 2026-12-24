@@ -178,7 +178,7 @@ bool capture_event(const SDL_Event *e) {
         if (e->key.repeat || !g_cap_armed) return true;
         SDL_Scancode sc = e->key.scancode;
         if (sc == SDL_SCANCODE_ESCAPE) { end_capture(); return true; }
-        bool clear = sc == SDL_SCANCODE_BACKSPACE || sc == SDL_SCANCODE_DELETE;
+        bool clear = sc == SDL_SCANCODE_BACKSPACE;
         if (g_cap == CAP_KEY) bind_key(g_cap_act, g_cap_slot, clear ? 0 : (int)sc);
         else if (clear) bind_pad(g_cap_act, g_cap_slot, 0);
         else return true;
