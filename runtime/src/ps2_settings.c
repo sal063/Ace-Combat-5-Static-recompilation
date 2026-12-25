@@ -7,6 +7,7 @@
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -46,17 +47,20 @@ const char *ps2_action_name(int act) {
     return act >= 0 && act < PS2_ACT_COUNT ? act_names[act] : "?";
 }
 
-_Static_assert(PS2_KEY_MOUSE == SDL_SCANCODE_COUNT, "mouse key codes follow the scancodes");
-
 const char *ps2_key_name(int scancode) {
-    static const char *const mouse[PS2_MOUSE_CODES] = {
-        "-", "Mouse left", "Mouse middle", "Mouse right", "Mouse 4", "Mouse 5",
-        "Wheel up", "Wheel down",
-    };
+    static char mouse[24];
     const char *n;
     if (scancode <= 0) return "-";
-    if (scancode >= PS2_KEY_MOUSE)
-        return scancode < PS2_KEY_CODES ? mouse[scancode - PS2_KEY_MOUSE] : "-";
+    if (scancode == PS2_KEYBIND_WHEEL_UP) return "Mouse wheel up";
+    if (scancode == PS2_KEYBIND_WHEEL_DOWN) return "Mouse wheel down";
+    if (scancode > PS2_KEYBIND_MOUSE_BASE) {
+        int b = scancode - PS2_KEYBIND_MOUSE_BASE;
+        static const char *const names[] = { "", "Mouse left", "Mouse middle", "Mouse right",
+                                             "Mouse side 1 (back)", "Mouse side 2 (forward)" };
+        if (b < 6) return names[b];
+        snprintf(mouse, sizeof mouse, "Mouse button %d", b);
+        return mouse;
+    }
     n = SDL_GetScancodeName((SDL_Scancode)scancode);
     return n && *n ? n : "Unknown key";
 }
@@ -120,7 +124,6 @@ void ps2_settings_default_bindings(ps2_settings *s, int keyboard, int pad) {
         s->key[PS2_ACT_LS_DOWN][0]  = SDL_SCANCODE_KP_2;
         s->key[PS2_ACT_LS_LEFT][0]  = SDL_SCANCODE_KP_4;
         s->key[PS2_ACT_LS_RIGHT][0] = SDL_SCANCODE_KP_6;
-        memset(s->mouse_look, 0, sizeof s->mouse_look);
     }
     if (pad) {
         memset(s->pad, 0, sizeof s->pad);
@@ -151,6 +154,44 @@ void ps2_settings_default_bindings(ps2_settings *s, int keyboard, int pad) {
     }
 }
 
+static void swap_pad(ps2_settings *s, int a, int b) {
+    for (int k = 0; k < PS2_BIND_SLOTS; k++) {
+        int t = s->pad[a][k];
+        s->pad[a][k] = s->pad[b][k];
+        s->pad[b][k] = t;
+    }
+}
+
+void ps2_settings_set_pad_layout(ps2_settings *s, int layout) {
+    layout = layout == PS2_LAYOUT_MODERN ? PS2_LAYOUT_MODERN : PS2_LAYOUT_CLASSIC;
+    if (s->pad_layout == layout) return;
+    swap_pad(s, PS2_ACT_L1, PS2_ACT_L2);
+    swap_pad(s, PS2_ACT_R1, PS2_ACT_R2);
+    swap_pad(s, PS2_ACT_SQUARE, PS2_ACT_SELECT);
+    s->pad_layout = layout;
+}
+
+/* A settings file written before controller_layout existed loads with the
+ * default layout whatever its bindings are. Read the layout off the
+ * first binding slot of the three swapped pairs: all default means Classic, all
+ * swapped means Modern, anything else keeps what the file said. */
+static void detect_pad_layout(ps2_settings *s) {
+    static const int pairs[3][2] = {
+        { PS2_ACT_L1, PS2_ACT_L2 }, { PS2_ACT_R1, PS2_ACT_R2 }, { PS2_ACT_SQUARE, PS2_ACT_SELECT },
+    };
+    ps2_settings d;
+    memset(&d, 0, sizeof d);
+    ps2_settings_default_bindings(&d, 0, 1);
+    int classic = 1, modern = 1;
+    for (int i = 0; i < 3; i++) {
+        const int a = pairs[i][0], b = pairs[i][1];
+        if (s->pad[a][0] != d.pad[a][0] || s->pad[b][0] != d.pad[b][0]) classic = 0;
+        if (s->pad[a][0] != d.pad[b][0] || s->pad[b][0] != d.pad[a][0]) modern = 0;
+    }
+    if (classic) s->pad_layout = PS2_LAYOUT_CLASSIC;
+    else if (modern) s->pad_layout = PS2_LAYOUT_MODERN;
+}
+
 typedef struct {
     int internal_res, tex_filter, anisotropy, deinterlace, fxaa, scale_filter;
     float sharpen;
@@ -159,8 +200,8 @@ typedef struct {
 static const preset_def presets[4] = {
      { 1, PS2_TEXFILTER_GAME,  0, 1, 0, PS2_SCALE_BILINEAR, 0.00f },
      { 2, PS2_TEXFILTER_GAME,  4, 1, 0, PS2_SCALE_BILINEAR, 0.00f },
-     { 3, PS2_TEXFILTER_GAME,  8, 1, 0, PS2_SCALE_SHARP,    0.20f },
-     { 4, PS2_TEXFILTER_GAME, 16, 1, 0, PS2_SCALE_SHARP,    0.20f },
+     { 3, PS2_TEXFILTER_GAME,  8, 1, 1, PS2_SCALE_SHARP,    0.20f },
+     { 4, PS2_TEXFILTER_GAME, 16, 1, 1, PS2_SCALE_SHARP,    0.20f },
 };
 
 void ps2_settings_apply_preset(ps2_settings *s, int preset) {
@@ -175,6 +216,22 @@ void ps2_settings_apply_preset(ps2_settings *s, int preset) {
     s->fxaa         = p->fxaa;
     s->scale_filter = p->scale_filter;
     s->sharpen      = p->sharpen;
+}
+
+static int gpu_integrated = -1;       /* -1 until the renderer says */
+
+int ps2_settings_auto_preset(void) {
+    return gpu_integrated < 0 ? -1 : gpu_integrated ? PS2_PRESET_MEDIUM : PS2_PRESET_HIGH;
+}
+
+void ps2_settings_set_gpu(int integrated) {
+    gpu_integrated = integrated != 0;
+    if (!ps2_cfg.graphics_auto) return;
+    ps2_settings_apply_preset(&ps2_cfg, ps2_settings_auto_preset());
+    ps2_cfg.deband = !gpu_integrated;
+    ps2_log("settings: graphics chosen for this %s: %s preset",
+            integrated ? "integrated graphics chip" : "graphics card",
+            integrated ? "Medium (2x)" : "High (3x)");
 }
 
 int ps2_settings_preset_matches(const ps2_settings *s) {
@@ -194,27 +251,95 @@ void ps2_settings_defaults(ps2_settings *s) {
     memset(s, 0, sizeof *s);
     ps2_settings_apply_preset(s, PS2_PRESET_LOW);
     s->brightness = 0.0f;
+    s->auto_continue = 1;
+    s->last_save_file = -1;
     s->contrast = 1.0f;
     s->gamma = 1.0f;
     s->saturation = 1.0f;
+    s->deband = 0;
+    s->graphics_wait = 0;
+    s->frames_ahead = 2;
+    s->graphics_thread = 1;
+    s->keep_skipped = 0;
+    s->ordered_display = 0;
+    s->small_date_copies = 0;
+    s->skip_tex_decode = 0;
+    s->ao = 1;
+    s->ao_strength = 0.25f;
+    s->texture_replacements = 1;
+    s->texture_budget_mb = -1;   /* automatic, from the graphics card's memory */
+    s->texture_max_scale = 4;
+    s->record_seen_textures = 0;
+    s->texture_pack_autoscan = 0;
+    s->texture_panel_fix = 1;
+    s->texture_ground_shade = 1;
     s->window_mode = PS2_WIN_WINDOWED;
     s->fullscreen_type = PS2_WIN_BORDERLESS;
     s->window_w = 1280;
+    s->debug_views = 0;
     s->window_h = 896;
-    s->aspect = PS2_ASPECT_STRETCH;
+    s->aspect = PS2_ASPECT_AUTO;
+    /* Release defaults: High (3x), borderless fullscreen, and normal debanding
+     * except on integrated graphics. */
+    ps2_settings_apply_preset(s, PS2_PRESET_HIGH);
+    /* ...or Medium on integrated graphics: graphics_auto re-picks at each
+     * start from the chip in use, until a graphics option is changed. */
+    s->graphics_auto = 1;
+    if (ps2_settings_auto_preset() >= 0)
+        ps2_settings_apply_preset(s, ps2_settings_auto_preset());
+    s->window_mode = PS2_WIN_BORDERLESS;
+    s->deband = gpu_integrated <= 0;
     s->aspect_custom = 16.0f / 9.0f;
     s->hud_layout = PS2_HUD_CENTERED;
     s->present_mode = PS2_PRESENT_MAILBOX;
     s->ui_scale = 1.0f;
     s->block_input_in_menu = 1;
+    s->debug_hotkeys = 0;
+    s->pad_layout = PS2_LAYOUT_CLASSIC;
+    s->game_169 = 1;
+    s->movie_fill = 1;
+    s->check_updates = 1;
+    s->map_zoom_cycle = 1;
+    s->map_zoom[0] = 128;
+    s->map_zoom[1] = 255;
+    s->mouse_flight = 0;
+    s->mouse_sens = 0.6f;
+    s->mouse_sens_y = 1.5f;
+    s->mouse_return_roll = s->mouse_return_pitch = 1;
+    s->mouse_centering = s->mouse_centering_y = 3.0f;
+    s->mouse_yaw = 0.0f;
+    s->mouse_invert = 1;
     ps2_settings_default_bindings(s, 1, 1);
     s->deadzone = 0.0f;
     s->axis_scale = 1.0f;
     s->button_deadzone = 0.0f;
     s->diagonal = 1;
-    s->mouse_roll = 1;
-    s->mouse_sens = 1.0f;
-    s->mouse_look_sens = 1.0f;
+}
+
+/* The game as the PS2 showed and played it: everything this port adds to the
+ * picture, sound, and play goes off.  Fixes stay, and so do the window,
+ * presentation, control bindings, and menu choices. */
+void ps2_settings_native(ps2_settings *s) {
+    ps2_settings_apply_preset(s, PS2_PRESET_LOW);
+    s->graphics_auto = 0;
+    s->brightness = 0.0f;
+    s->contrast = 1.0f;
+    s->gamma = 1.0f;
+    s->saturation = 1.0f;
+    s->deband = 0;
+    s->ao = 0;
+    s->texture_replacements = 0;
+    s->aspect = PS2_ASPECT_AUTO;
+    s->integer_scale = 0;
+    s->widescreen = 0;
+    s->fov_extra = 0.0f;
+    s->game_169 = 0;
+    s->movie_fill = 0;
+    s->post_stall = 0;
+    s->auto_continue = 0;
+    s->audio_output = 0;
+    s->mouse_flight = 0;
+    s->map_zoom_cycle = 0;
 }
 
 static float clampf(float v, float lo, float hi) {
@@ -222,6 +347,51 @@ static float clampf(float v, float lo, float hi) {
 }
 static int clampi(int v, int lo, int hi) {
     return v < lo ? lo : v > hi ? hi : v;
+}
+
+void ps2_mouse_axis(float *neg, float *pos, float mouse) {
+    /* Added to what the pad and keys hold, not put beside it: ps2_pad_stick lets
+     * the positive half win outright, so a controller resting a hair off centre
+     * would otherwise cancel the mouse going the other way. */
+    if (mouse == 0.0f) return;
+    float v = clampf(*pos - *neg + mouse, -1.0f, 1.0f);
+    *neg = v < 0.0f ? -v : 0.0f;
+    *pos = v > 0.0f ? v : 0.0f;
+}
+
+void ps2_mouse_yaw(const ps2_settings *s, float px, float *l2, float *r2) {
+    /* The game's rudder follows the pressure on the button.  The last bit of the
+     * spring's return is left out, so the button does not stay down. */
+    float v = fabsf(px) * s->mouse_yaw;
+    if (v < 0.05f) return;
+    float *b = px < 0.0f ? l2 : r2;
+    if (v > *b) *b = v > 1.0f ? 1.0f : v;
+}
+
+int ps2_map_zoom_pressure(const ps2_settings *s, int step) {
+    int k = ((step % 3) + 3) % 3;          /* 0 standard: no press; 1 medium; 2 big */
+    return k ? s->map_zoom[k - 1] : 0;
+}
+
+int ps2_map_zoom_update(ps2_map_zoom_state *z, unsigned flight, int square) {
+    if (flight) {
+        if (flight != z->flight) { z->flight = flight; z->step = 0; z->was = square; }
+        if (square && !z->was) z->step = (z->step + 1) % 3;
+    }
+    z->was = square;
+    return flight ? z->step : -1;
+}
+
+void ps2_mouse_stick_step(const ps2_settings *s, float *px, float *py, float dx, float dy, float dt) {
+    /* A virtual stick with a spring: the mouse pushes it, and it springs back to centre
+     * when the mouse stops.  Roll and pitch have their own gains, because the game answers
+     * a pitch push more gently than a roll push, and their own springs. */
+    float gx = 0.0025f * s->mouse_sens, gy = 0.0025f * s->mouse_sens_y;
+    float t = dt > 0.0f ? dt : 0.0f;
+    float keep_x = s->mouse_return_roll ? expf(-s->mouse_centering * t) : 1.0f;
+    float keep_y = s->mouse_return_pitch ? expf(-s->mouse_centering_y * t) : 1.0f;
+    *px = clampf((*px + dx * gx) * keep_x, -1.0f, 1.0f);
+    *py = clampf((*py + dy * gy * (s->mouse_invert ? 1.0f : -1.0f)) * keep_y, -1.0f, 1.0f);
 }
 
 static void sanitize(ps2_settings *s) {
@@ -233,11 +403,30 @@ static void sanitize(ps2_settings *s) {
     s->deinterlace = s->deinterlace != 0;
     s->fxaa = s->fxaa != 0;
     s->sharpen = clampf(s->sharpen, 0.0f, 1.0f);
+    s->deband = clampi(s->deband, 0, 2);
+    s->graphics_wait = s->graphics_wait != 0;
+    s->frames_ahead = clampi(s->frames_ahead, 1, 2);
+    s->graphics_thread = s->graphics_thread != 0;
+    s->keep_skipped = s->keep_skipped != 0;
+    s->ordered_display = s->ordered_display != 0;
     s->scale_filter = clampi(s->scale_filter, 0, 2);
     s->brightness = clampf(s->brightness, -0.5f, 0.5f);
     s->contrast = clampf(s->contrast, 0.5f, 1.5f);
     s->gamma = clampf(s->gamma, 0.5f, 2.0f);
     s->saturation = clampf(s->saturation, 0.0f, 2.0f);
+    s->small_date_copies = s->small_date_copies != 0;
+    s->skip_tex_decode = s->skip_tex_decode != 0;
+    s->ao = clampi(s->ao, 0, 2);
+    s->ao_strength = clampf(s->ao_strength, 0.0f, 1.0f);
+    s->texture_replacements = clampi(s->texture_replacements, 0, 1);
+    s->texture_budget_mb = clampi(s->texture_budget_mb, -1, 16384);
+    s->graphics_auto = s->graphics_auto != 0;
+    s->texture_max_scale = clampi(s->texture_max_scale, 1, 4);
+    s->record_seen_textures = clampi(s->record_seen_textures, 0, 1);
+    s->texture_pack_autoscan = clampi(s->texture_pack_autoscan, 0, 1);
+    s->texture_panel_fix = clampi(s->texture_panel_fix, 0, 2);
+    s->texture_ground_shade = clampi(s->texture_ground_shade, 0, 1);
+    s->debug_views = s->debug_views != 0;
     s->window_mode = clampi(s->window_mode, 0, 2);
     if (s->fullscreen_type != PS2_WIN_EXCLUSIVE) s->fullscreen_type = PS2_WIN_BORDERLESS;
     s->window_w = clampi(s->window_w, 320, 16384);
@@ -250,32 +439,48 @@ static void sanitize(ps2_settings *s) {
     s->integer_scale = s->integer_scale != 0;
     s->widescreen = s->widescreen != 0;
     s->hud_layout = clampi(s->hud_layout, 0, 1);
+    s->fov_extra = clampf(s->fov_extra, 0.0f, 30.0f);
+    s->post_stall = s->post_stall != 0;
     s->present_mode = clampi(s->present_mode, 0, 3);
     s->fps_limit = clampi(s->fps_limit, 0, 1000);
     if (s->interp_fps != -1)
         s->interp_fps = s->interp_fps < 61 ? 0 : clampi(s->interp_fps, 61, 1000);
     s->show_fps = s->show_fps != 0;
+    s->auto_continue = s->auto_continue != 0;
+    s->last_save_file = clampi(s->last_save_file, -1, 2);
     s->ui_scale = clampf(s->ui_scale, 0.5f, 3.0f);
     s->block_input_in_menu = s->block_input_in_menu != 0;
-    s->square_latch = s->square_latch != 0;
+    s->debug_hotkeys = s->debug_hotkeys != 0;
+    s->game_169 = s->game_169 != 0;
+    s->movie_fill = s->movie_fill != 0;
+    s->pad_layout = clampi(s->pad_layout, PS2_LAYOUT_CLASSIC, PS2_LAYOUT_MODERN);
+    s->check_updates = s->check_updates != 0;
+    s->mouse_flight = s->mouse_flight != 0;
+    s->mouse_sens = clampf(s->mouse_sens, 0.1f, 4.0f);
+    s->mouse_sens_y = clampf(s->mouse_sens_y, 0.1f, 6.0f);
+    s->mouse_return_roll = s->mouse_return_roll != 0;
+    s->mouse_return_pitch = s->mouse_return_pitch != 0;
+    s->mouse_centering = clampf(s->mouse_centering, 0.0f, 10.0f);
+    s->mouse_centering_y = clampf(s->mouse_centering_y, 0.0f, 10.0f);
+    s->mouse_yaw = clampf(s->mouse_yaw, 0.0f, 1.0f);
+    s->mouse_invert = s->mouse_invert != 0;
+    s->map_zoom_cycle = s->map_zoom_cycle != 0;
+    for (int i = 0; i < 2; i++) s->map_zoom[i] = clampi(s->map_zoom[i], 1, 255);
     for (int a = 0; a < PS2_ACT_COUNT; a++)
         for (int k = 0; k < PS2_BIND_SLOTS; k++) {
-            if (s->key[a][k] < 0 || s->key[a][k] >= PS2_KEY_CODES) s->key[a][k] = 0;
+            int c = s->key[a][k];
+            int mouse = (c > PS2_KEYBIND_MOUSE_BASE && c <= PS2_KEYBIND_MOUSE_BASE + 32)
+                     || c == PS2_KEYBIND_WHEEL_UP || c == PS2_KEYBIND_WHEEL_DOWN;
+            if (c < 0 || (c >= SDL_SCANCODE_COUNT && !mouse)) s->key[a][k] = 0;
             if (s->pad[a][k] < 0 || s->pad[a][k] > PS2_PADBIND_MAX) s->pad[a][k] = 0;
         }
-    for (int k = 0; k < PS2_BIND_SLOTS; k++)
-        if (s->mouse_look[k] < 0 || s->mouse_look[k] >= PS2_KEY_CODES) s->mouse_look[k] = 0;
     s->deadzone = clampf(s->deadzone, 0.0f, 1.0f);
     s->axis_scale = clampf(s->axis_scale, 0.01f, 2.0f);
     s->button_deadzone = clampf(s->button_deadzone, 0.0f, 1.0f);
     s->diagonal = s->diagonal != 0;
     s->invert[0] = clampi(s->invert[0], 0, 3);
     s->invert[1] = clampi(s->invert[1], 0, 3);
-    s->mouse_enabled = s->mouse_enabled != 0;
-    s->mouse_roll = s->mouse_roll != 0;
-    s->mouse_invert_y = s->mouse_invert_y != 0;
-    s->mouse_sens = clampf(s->mouse_sens, 0.1f, 3.0f);
-    s->mouse_look_sens = clampf(s->mouse_look_sens, 0.1f, 3.0f);
+    s->audio_output = clampi(s->audio_output, 0, 1);
 }
 
 typedef struct {
@@ -290,17 +495,43 @@ typedef struct {
 
 static const cfg_field fields[] = {
     FI("graphics", "preset", preset, "0 low, 1 medium, 2 high, 3 ultra, 4 custom"),
+    FI("graphics", "graphics_auto", graphics_auto,
+       "1 pick the preset from the graphics chip at each start (High on a card with its own memory, Medium on integrated graphics); 0 keep the settings here"),
     FI("graphics", "internal_resolution", internal_res, "0 auto (cover the window), 1 native 640x448, 2..8 times that"),
     FI("graphics", "texture_filter", tex_filter, "0 as the game asks, 1 force nearest, 2 force bilinear"),
     FI("graphics", "anisotropy", anisotropy, "0 off, 2, 4, 8 or 16"),
     FI("graphics", "deinterlace", deinterlace, "1 weave the two fields into whole frames"),
     FI("graphics", "scale_filter", scale_filter, "0 nearest, 1 bilinear, 2 sharp bilinear"),
+    FI("timing", "graphics_wait", graphics_wait, "experimental: 1 the end-of-frame graphics wait really waits"),
+    FI("timing", "frames_ahead", frames_ahead, "fields the graphics thread may run behind: 1 or 2 (usual)"),
+    FI("timing", "graphics_thread", graphics_thread, "1 separate graphics thread (usual); needs a restart"),
+    FI("timing", "keep_skipped_drawing", keep_skipped, "experimental: 1 keeps skipped drawing; much slower under heavy load"),
+    FI("timing", "ordered_display", ordered_display, "experimental: 1 shown buffer chosen in queue order"),
+    FI("trial", "smaller_transparency_copies", small_date_copies, "1 copy only what each see-through draw needs"),
+    FI("trial", "skip_repeated_texture_conversion", skip_tex_decode, "1 do not convert unchanged textures again"),
     FI("postfx", "fxaa", fxaa, "1 on"),
     FF("postfx", "sharpen", sharpen, "0..1"),
+    FI("postfx", "deband", deband, "smooth colour steps in skies: 0 off, 1 normal, 2 strong"),
     FF("postfx", "brightness", brightness, "-0.5..0.5"),
     FF("postfx", "contrast", contrast, "0.5..1.5"),
     FF("postfx", "gamma", gamma, "0.5..2.0"),
     FF("postfx", "saturation", saturation, "0..2"),
+    FI("postfx", "ambient_occlusion", ao, "experimental: 0 off, 1 on, 2 shading only"),
+    FF("postfx", "ao_strength", ao_strength, "0..1"),
+    FI("graphics", "texture_replacements", texture_replacements,
+       "1 use the files in texture_replacements"),
+    FI("graphics", "texture_budget_mb", texture_budget_mb,
+       "memory for replacements larger than the original: -1 automatic (most of the graphics card's memory), 0 off, or 1..16384 MB"),
+    FI("graphics", "texture_max_scale", texture_max_scale,
+       "shrink larger replacements to this many times the original: 1, 2, or 4"),
+    FI("graphics", "record_seen_textures", record_seen_textures,
+       "1 list every replacement name the game uses in texture_replacements/_index"),
+    FI("graphics", "texture_pack_autoscan", texture_pack_autoscan,
+       "1 look for added, removed, or changed pack files every few seconds"),
+    FI("graphics", "texture_panel_fix", texture_panel_fix,
+       "pack's pause-menu and radar shade: 0 as the pack made it, 1 flat, 2 flat on the pause menu only"),
+    FI("graphics", "texture_ground_shade", texture_ground_shade,
+       "1 ground-pack tiles keep the game's own light, shadow, and colour, 0 as the pack made them"),
     FI("display", "window_mode", window_mode, "0 windowed, 1 borderless fullscreen, 2 exclusive fullscreen"),
     FI("display", "fullscreen_type", fullscreen_type, "what F11 enters: 1 borderless, 2 exclusive"),
     FI("display", "window_width", window_w, "windowed size in pixels"),
@@ -313,25 +544,162 @@ static const cfg_field fields[] = {
     FI("display", "integer_scale", integer_scale, "1 whole-number scaling only"),
     FI("display", "widescreen", widescreen, "1 widen the 3D view to the picture's shape"),
     FI("display", "hud_layout", hud_layout, "with widescreen: 0 stretch the HUD with the picture, 1 keep it 4:3 in the centre"),
+    FF("display", "fov_extra", fov_extra, "0..30 degrees added to the field of view in missions"),
     FI("display", "present_mode", present_mode, "0 mailbox, 1 vsync (fifo), 2 immediate, 3 adaptive vsync"),
     FI("display", "fps_limit", fps_limit, "0 off"),
     FI("display", "interp_fps", interp_fps, "0 off, -1 match the display; else the frame rate to interpolate the scene up to (61..1000)"),
     FI("display", "show_fps", show_fps, "1 on"),
+    FI("game", "auto_continue", auto_continue, "1 load the latest save file at start-up, so Campaign offers Continue"),
+    FI("game", "last_save_file", last_save_file, "the file last saved or loaded (0..2, -1 none yet)"),
     FF("display", "menu_scale", ui_scale, "0.5..3"),
+    FI("input", "mouse_flight", mouse_flight, "1 mouse movement pushes the left stick (pitch and roll)"),
+    FF("input", "mouse_roll_sensitivity", mouse_sens, "0.1..4 roll (mouse left and right); 1 is about 400 pixels for full deflection"),
+    FF("input", "mouse_pitch_sensitivity", mouse_sens_y, "0.1..6 pitch (mouse towards and away)"),
+    FI("input", "mouse_roll_return", mouse_return_roll, "1 the stick springs back to centre in roll"),
+    FF("input", "mouse_roll_return_speed", mouse_centering, "0..10 per second"),
+    FI("input", "mouse_pitch_return", mouse_return_pitch, "1 the stick springs back to centre in pitch"),
+    FF("input", "mouse_pitch_return_speed", mouse_centering_y, "0..10 per second"),
+    FF("input", "mouse_yaw", mouse_yaw, "0..1 how much mouse left and right also yaws (L2 and R2); 0 roll only"),
+    FI("input", "map_zoom_cycle", map_zoom_cycle, "1 each Square press steps the map zoom: standard (Square off), medium, big; 0 Square is a plain button"),
+    FI("input", "map_zoom_medium", map_zoom[0], "1..255 Square pressure held for the medium map zoom"),
+    FI("input", "map_zoom_big", map_zoom[1], "1..255 Square pressure held for the big map zoom"),
+    FI("input", "mouse_invert_pitch", mouse_invert, "1 mouse towards you raises the nose, 0 mouse away raises it"),
+    FI("game", "post_stall", post_stall, "1 cobra and kulbit: below 550 km/h hold L1+R1 and pull back"),
+    FI("input", "debug_views", debug_views, "1 F2 and F3 cycle the debugging depth views"),
     FI("input", "block_game_input_in_menu", block_input_in_menu, "1 on"),
-    FI("input", "square_latch", square_latch, "1: each Square press steps half pressure, full, released"),
+    FI("input", "debug_hotkeys", debug_hotkeys,
+       "1 diagnostic capture buttons: F5 scene capture, F6 graphics recording, F7 draw trace, F8 state capture, F9 frame capture, F10 counters"),
+    FI("display", "game_16_9", game_169, "1 keep the game's own screen option on 16:9; 0 leave it to the game's options menu"),
+    FI("display", "cutscene_fill", movie_fill, "1 story cutscenes fill the 16:9 screen (crops about 5% at each side)"),
+    FI("input", "controller_layout", pad_layout,
+       "0 classic (PS2), 1 modern (L1/L2, R1/R2, Square/Select swapped); the bindings below already carry it, so change it in the F4 menu"),
+    FI("general", "check_for_updates", check_updates, "1 ask GitHub at start whether a newer release exists (nothing is downloaded)"),
     FF("analog", "deadzone", deadzone, "controller sticks, 0..1"),
     FF("analog", "axis_scale", axis_scale, "controller stick sensitivity, 0.01..2"),
     FI("analog", "diagonal_correction", diagonal, "1: stretch the stick's circle to a square"),
     FF("analog", "button_deadzone", button_deadzone, "triggers and sticks bound to buttons, 0..1"),
     FI("analog", "invert_left", invert[0], "0 none, 1 left/right, 2 up/down, 3 both"),
     FI("analog", "invert_right", invert[1], "0 none, 1 left/right, 2 up/down, 3 both"),
-    FI("mouse", "enabled", mouse_enabled, "1 on"),
-    FI("mouse", "roll", mouse_roll, "left/right: 0 yaw (L2/R2), 1 roll (left stick)"),
-    FI("mouse", "invert_y", mouse_invert_y, "0 mouse up = nose down, 1 mouse up = nose up"),
-    FF("mouse", "sensitivity", mouse_sens, "0.1..3; at 1, 3000 counts a second fly all the way"),
-    FF("mouse", "look_sensitivity", mouse_look_sens, "0.1..3; at 1, each count turns the view 0.1 degree"),
+    FI("audio", "output", audio_output,
+       "0 stereo, 1 5.1 surround upmixed from the stereo mix (only when the sound device has 6 or more channels)"),
 };
+
+/* -1: not set by the environment */
+static int timing_env(int which) {
+    static int cached[PS2_T_COUNT], done;
+    if (!done) {
+        const char *w = getenv("PS2_SYNC_WAIT"), *a = getenv("PS2_ASYNC_FIELDS");
+        const char *t = getenv("PS2_ASYNC_GFX"), *k = getenv("PS2_DROP_LISTS");
+        const char *o = getenv("PS2_DISPFB_ORDERED");
+        cached[PS2_T_WAIT] = w && *w ? *w == '1' : -1;
+        cached[PS2_T_AHEAD] = a && atoi(a) >= 1 && atoi(a) <= 8 ? atoi(a) : -1;
+        cached[PS2_T_THREAD] = t && *t ? *t != '0' : -1;
+        cached[PS2_T_KEEP] = k && *k ? *k == '0' : -1;
+        cached[PS2_T_ORDERED] = o && *o ? *o == '1' : -1;
+        __atomic_store_n(&done, 1, __ATOMIC_RELEASE);
+    }
+    return cached[which];
+}
+
+int ps2_timing_forced(int which) { return timing_env(which) >= 0; }
+
+int ps2_timing(int which) {
+    int e = timing_env(which);
+    if (e >= 0) return e;
+    switch (which) {
+    case PS2_T_WAIT:    return ps2_cfg.graphics_wait;
+    case PS2_T_AHEAD:   return ps2_cfg.frames_ahead;
+    case PS2_T_THREAD:  return ps2_cfg.graphics_thread;
+    case PS2_T_KEEP:    return ps2_cfg.keep_skipped;
+    default:            return ps2_cfg.ordered_display;
+    }
+}
+
+void ps2_timing_poll(unsigned long long field) {
+    static int last[PS2_T_COUNT], first = 1;
+    static long every = -1;
+    int now[PS2_T_COUNT], i, differs = first;
+    if (every < 0) {   /* PS2_TIMING_CYCLE=<fields>: switch options, for tests */
+        const char *e = getenv("PS2_TIMING_CYCLE");
+        every = e ? strtol(e, NULL, 0) : 0;
+    }
+    if (every > 0 && field % (unsigned long long)every == 0) {
+        unsigned step = (unsigned)(field / (unsigned long long)every);
+        ps2_cfg.graphics_wait = step & 1u;
+        ps2_cfg.frames_ahead = (step & 2u) ? 1 : 2;
+        ps2_cfg.keep_skipped = (step >> 2) & 1u;
+        ps2_cfg.ordered_display = (step >> 3) & 1u;
+    }
+    for (i = 0; i < PS2_T_COUNT; i++) {
+        now[i] = ps2_timing(i);
+        if (now[i] != last[i]) differs = 1;
+        last[i] = now[i];
+    }
+    if (!differs) return;
+    first = 0;
+    {   char clock[16];
+        time_t t = time(NULL);
+        strftime(clock, sizeof clock, "%H:%M:%S", localtime(&t));
+        ps2_log("timing: at %s, field %llu: graphics wait %s, frames ahead %d, graphics "
+                "thread setting %s, skipped drawing %s, display order %s", clock, field,
+                now[PS2_T_WAIT] ? "on" : "off", now[PS2_T_AHEAD],
+                now[PS2_T_THREAD] ? "on" : "off", now[PS2_T_KEEP] ? "kept" : "discarded",
+                now[PS2_T_ORDERED] ? "in queue order" : "newest");
+    }
+}
+
+/* -1: not set by the environment */
+static int trial_env(int which) {
+    static int cached[PS2_X_COUNT], done;
+    if (!__atomic_load_n(&done, __ATOMIC_ACQUIRE)) {
+        const char *d = getenv("PS2_DATE_RECT"), *t = getenv("PS2_TEX_SKIP");
+        cached[PS2_X_DATE] = d && *d ? atoi(d) != 0 : -1;
+        cached[PS2_X_TEXSKIP] = t && *t ? *t != '0' : -1;
+        __atomic_store_n(&done, 1, __ATOMIC_RELEASE);
+    }
+    return cached[which];
+}
+
+int ps2_trial_forced(int which) { return trial_env(which) >= 0; }
+
+int ps2_trial(int which) {
+    int e = trial_env(which);
+    if (e >= 0) return e;
+    switch (which) {
+    case PS2_X_DATE:    return ps2_cfg.small_date_copies;
+    case PS2_X_TEXSKIP: return ps2_cfg.skip_tex_decode;
+    default:            return 0;
+    }
+}
+
+void ps2_trial_poll(unsigned long long field) {
+    static int last[PS2_X_COUNT], first = 1;
+    static long every = -1;
+    int now[PS2_X_COUNT], i, differs = first;
+    if (every < 0) {   /* PS2_TRIAL_CYCLE=<fields>: switch options, for tests */
+        const char *e = getenv("PS2_TRIAL_CYCLE");
+        every = e ? strtol(e, NULL, 0) : 0;
+    }
+    if (every > 0) {
+        unsigned step = (unsigned)(field / (unsigned long long)every);
+        ps2_cfg.small_date_copies = step & 1u;
+        ps2_cfg.skip_tex_decode = (step >> 1) & 1u;
+    }
+    for (i = 0; i < PS2_X_COUNT; i++) {
+        now[i] = ps2_trial(i);
+        if (now[i] != last[i]) differs = 1;
+        last[i] = now[i];
+    }
+    if (!differs) return;
+    first = 0;
+    {   char clock[16];
+        time_t t = time(NULL);
+        strftime(clock, sizeof clock, "%H:%M:%S", localtime(&t));
+        ps2_log("trial: at %s, field %llu: smaller transparency copies %s, skip repeated "
+                "texture conversion %s", clock, field,
+                now[PS2_X_DATE] ? "on" : "off", now[PS2_X_TEXSKIP] ? "on" : "off");
+    }
+}
 
 void ps2_settings_disable_file(void) {
     const char *e = getenv("PS2_SETTINGS_FILE");
@@ -379,6 +747,7 @@ void ps2_settings_load(void) {
         log_summary("no settings file, defaults");
         return;
     }
+    ps2_cfg.graphics_auto = 0;        /* a file without the key keeps its graphics */
     while (fgets(line, sizeof line, f)) {
         char *p, *eq, *key, *val, *c;
         if (strcmp(section, "paths") != 0) {
@@ -408,8 +777,7 @@ void ps2_settings_load(void) {
             for (act = 0; act < PS2_ACT_COUNT; act++)
                 if (!strcmp(key, act_keys[act])) break;
             if (section[0] == 'k')
-                slot = act < PS2_ACT_COUNT ? ps2_cfg.key[act]
-                     : !strcmp(key, "mouse_look") ? ps2_cfg.mouse_look : NULL;
+                slot = act < PS2_ACT_COUNT ? ps2_cfg.key[act] : NULL;
             else
                 slot = act < PS2_ACT_COUNT ? ps2_cfg.pad[act] : NULL;
             if (!slot || sscanf(val, "%d %d", &a, &b) < 1) continue;
@@ -437,6 +805,7 @@ void ps2_settings_load(void) {
     }
     fclose(f);
     sanitize(&ps2_cfg);
+    detect_pad_layout(&ps2_cfg);
     ps2_cfg.preset = ps2_settings_preset_matches(&ps2_cfg);
     ps2_log("settings: loaded %s", ps2_settings_path());
     log_summary("in use");
@@ -449,6 +818,11 @@ void ps2_settings_save(void) {
     FILE *f;
     if (cfg_file_disabled) return;
     atomic_store(&cfg_save_pending, 0);
+    /* A graphics option changed by hand ends the automatic choice. */
+    if (ps2_cfg.graphics_auto && ps2_settings_auto_preset() >= 0
+        && (ps2_settings_preset_matches(&ps2_cfg) != ps2_settings_auto_preset()
+            || ps2_cfg.deband != !gpu_integrated))
+        ps2_cfg.graphics_auto = 0;
     path = ps2_settings_path();
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
     f = fopen(tmp, "w");
@@ -468,15 +842,12 @@ void ps2_settings_save(void) {
         if (fd->comment[0]) fprintf(f, "%-26s = %-10s ; %s\n", fd->key, val, fd->comment);
         else fprintf(f, "%-26s = %s\n", fd->key, val);
     }
-    fprintf(f, "\n[keyboard]\n; action = primary secondary, as SDL scancodes, or 512 + 1..5 for "
-               "mouse buttons, 518/519 wheel up/down (0 = unbound)\n");
+    fprintf(f, "\n[keyboard]\n; action = primary secondary, as SDL scancodes, or 4096 + 1..32 for "
+               "mouse buttons, 4352/4353 wheel up/down (0 = unbound)\n");
     for (int a = 0; a < PS2_ACT_COUNT; a++)
         fprintf(f, "%-26s = %3d %3d    ; %s, %s\n", act_keys[a], ps2_cfg.key[a][0],
                 ps2_cfg.key[a][1], ps2_key_name(ps2_cfg.key[a][0]),
                 ps2_key_name(ps2_cfg.key[a][1]));
-    fprintf(f, "%-26s = %3d %3d    ; %s, %s (held: the mouse steers the right stick)\n",
-            "mouse_look", ps2_cfg.mouse_look[0], ps2_cfg.mouse_look[1],
-            ps2_key_name(ps2_cfg.mouse_look[0]), ps2_key_name(ps2_cfg.mouse_look[1]));
     fprintf(f, "\n[controller]\n; action = primary secondary: 1 + SDL button, 256 | axis << 1 | positive, or 512 | hat << 2 | dir\n");
     for (int a = 0; a < PS2_ACT_COUNT; a++)
         fprintf(f, "%-26s = %3d %3d    ; %s, %s\n", act_keys[a], ps2_cfg.pad[a][0],
@@ -499,138 +870,118 @@ void ps2_settings_touch(int dirty) {
 
 int ps2_settings_take_dirty(void) { return atomic_exchange(&cfg_dirty, 0); }
 
-/* Native Hor+ widescreen via AC5's central camera builder (func_003207F8).
- *
- * Every 3D camera in the game (1st-person HUD, cockpit, 3rd-person chase,
- * replays, hangar, briefings, and in-engine cutscenes) computes its screen
- * projection matrix (+0x90), frustum clip matrix (+0xD0), WorldToScreen
- * (+0x110), WorldToClip (+0x150), and pixel-aspect scales sx/sy (+0x198/+0x19C)
- * inside func_003207F8.
- *
- * For fullscreen 3D cameras, widening cam[+0x00] (logical projection width) by
- * (display_aspect / (4/3)) and forcing bit 0 of cam[+0x1A0] (recompute sx/sy)
- * widens horizontal FOV and frustum clipping cleanly while keeping vertical FOV
- * untouched. All meshes, particles, clouds, sky, shadows, pitch ladder, and
- * world-anchored HUD markers derive from the same camera matrices and stay
- * aligned. The after-hook restores cam[+0x00] and cam[+0x1A0] so guest state
- * never accumulates or drifts, and offscreen/shadow cameras are left untouched. */
-#define WS_STACK_MAX 16
+/* The camera's projection distances (pixels): two pairs, of which the 16:9
+ * patch rewrites the first.  A shorter distance is a wider view. */
+#define CAM_N 4
+static const u32 cam_addr[CAM_N] = { 0x00440828u, 0x0044082Cu, 0x00440830u, 0x00440834u };
+static const u32 cam_orig[CAM_N] = { 0x440315C2u, 0x441013D7u, 0x440ED0A3u, 0x441CF7AEu };
+static const u32 cam_wide[2] = { 0x43D638F3u, 0x43EB7385u };
 
-typedef struct {
-    u32 cam;
-    u32 orig_pw;
-    u32 orig_flags;
-    u8  modified;
-} ws_cam_save;
+/* The factor on a projection distance that adds `extra` degrees to the game's
+ * own horizontal view (320 pixels of half width at cam_orig[0]). */
+static float fov_scale(float extra) {
+    float dist;
+    memcpy(&dist, &cam_orig[0], 4);
+    float half = atanf(320.0f / dist);
+    return tanf(half) / tanf(half + extra * 0.5f * 0.0174532925f);
+}
 
-static __thread ws_cam_save ws_stack[WS_STACK_MAX];
-static __thread int ws_sp;
+/* The game keeps its screen option in bit 0 of the byte this word points at. */
+#define AC5_SCREEN_PTR 0x004432ACu
 
-extern u32 ps2_gs_frame_count;
-static atomic_uint ws_3d_frame;
-static atomic_int  ws_3d_seen;
+static u32 screen_byte(void) {
+    u32 p = ps2_ram ? ps2_r32(AC5_SCREEN_PTR) : 0u;
+    return p >= 0x00100000u && p < 0x02000000u ? p : 0u;
+}
 
-int ps2_ws_cam_before(ps2_ctx *ctx, void *user) {
-    ws_cam_save save = { 0, 0, 0, 0 };
-    u32 cam;
-    (void)user;
-    if (!ctx || !ps2_ram) goto push;
-    cam = ctx->r[4].uw[0];
-    if (cam < 0x00010000u || cam + 0x1B0u > PS2_RAM_SIZE) goto push;
-    {
-        u32 pw_u = ps2_r32(cam + 0x00u);
-        u32 ph_u = ps2_r32(cam + 0x04u);
-        float pw, ph;
-        s16 vp_w = (s16)ps2_r16(cam + 0x18u);
-        s16 vp_h = (s16)ps2_r16(cam + 0x1Au);
-        s16 sw   = (s16)ps2_r16(cam + 0x28u);
-        s16 sh   = (s16)ps2_r16(cam + 0x2Au);
-        u32 flags = ps2_r32(cam + 0x1A0u);
-        int fullscreen;
-        memcpy(&pw, &pw_u, 4);
-        memcpy(&ph, &ph_u, 4);
-        fullscreen = sw >= 512 && vp_w >= 512 && sh >= 200 && vp_h >= 200
-                  && isfinite(pw) && isfinite(ph) && pw > 1.0f && ph > 1.0f;
-        {
-            static int log_on = -1;
-            static struct { u32 cam; s16 sw, sh, vpw, vph; u32 pw, ph, focal; } seen[32];
-            static int nseen;
-            if (log_on < 0) {
-                const char *e = getenv("PS2_WS_LOG");
-                log_on = (e && *e && *e != '0') ? 1 : 0;
-            }
-            if (log_on && nseen < 32) {
-                u32 focal_u = ps2_r32(cam + 0x08u);
-                int dup = 0;
-                for (int i = 0; i < nseen; i++)
-                    if (seen[i].cam == cam && seen[i].sw == sw && seen[i].sh == sh
-                        && seen[i].vpw == vp_w && seen[i].vph == vp_h
-                        && seen[i].pw == pw_u && seen[i].ph == ph_u
-                        && seen[i].focal == focal_u) { dup = 1; break; }
-                if (!dup) {
-                    float focal;
-                    memcpy(&focal, &focal_u, 4);
-                    seen[nseen].cam = cam; seen[nseen].sw = sw; seen[nseen].sh = sh;
-                    seen[nseen].vpw = vp_w; seen[nseen].vph = vp_h;
-                    seen[nseen].pw = pw_u; seen[nseen].ph = ph_u; seen[nseen].focal = focal_u;
-                    nseen++;
-                    ps2_log("ws-cam: cam=%08X scr=%dx%d vp=%dx%d proj=%.2fx%.2f focal=%.2f flags=%X fs=%d",
-                            cam, (int)sw, (int)sh, (int)vp_w, (int)vp_h,
-                            (double)pw, (double)ph, (double)focal, flags, fullscreen);
-                }
-            }
+int ps2_game_is_169(void) {
+    u32 p = screen_byte();
+    return p && (ps2_r8(p) & 1u);
+}
+
+/* The game's own Sound option: a byte of the block its options pointer names,
+ * 0 monaural, 1 stereo, 2 surround.  While 5.1 is selected here it is held at
+ * surround; turning 5.1 off puts the earlier choice back. */
+#define AC5_OPTIONS_PTR  0x004432ACu
+#define AC5_SOUND_OFFSET 0x11u
+static void follow_sound_option(void) {
+    static int held;
+    static u8 before = 1;
+    u32 block = ps2_r32(AC5_OPTIONS_PTR);
+    if (block < 0x00100000u || block >= 0x02000000u - AC5_SOUND_OFFSET) return;
+    u8 cur = ps2_r8(block + AC5_SOUND_OFFSET);
+    if (cur > 2u) return;
+    if (ps2_cfg.audio_output == 1) {
+        if (!held) before = cur;
+        held = 1;
+        if (cur != 2u) {
+            ps2_w8(block + AC5_SOUND_OFFSET, 2u);
+            ps2_log("settings: the game's Sound option set to Surround");
         }
-        if (!fullscreen) goto push;
-        atomic_store_explicit(&ws_3d_frame, ps2_gs_frame_count, memory_order_relaxed);
-        atomic_store_explicit(&ws_3d_seen, 1, memory_order_release);
-        save.cam = cam;
-        save.orig_pw = pw_u;
-        save.orig_flags = flags;
-        save.modified = 1;
-        /* Always force bit 0 so sx/sy (+0x198/+0x19C) track live toggles and resizes. */
-        ps2_w32(cam + 0x1A0u, flags | 1u);
-        if (ps2_cfg.widescreen && ps2_vk_display_aspect > 4.0f / 3.0f + 0.01f) {
-            float aspect = ps2_vk_display_aspect > 3.6f ? 3.6f : ps2_vk_display_aspect;
-            float new_pw = pw * (aspect / (4.0f / 3.0f));
-            u32 new_pw_u;
-            memcpy(&new_pw_u, &new_pw, 4);
-            ps2_w32(cam + 0x00u, new_pw_u);
+    } else if (held) {
+        held = 0;
+        if (cur == 2u && before != 2u) {
+            ps2_w8(block + AC5_SOUND_OFFSET, before);
+            ps2_log("settings: the game's Sound option put back");
         }
     }
-push:
-    if (ws_sp < WS_STACK_MAX) ws_stack[ws_sp] = save;
-    ws_sp++;
-    return 0;
 }
 
-int ps2_ws_cam_after(ps2_ctx *ctx, void *user) {
-    (void)ctx;
-    (void)user;
-    if (ws_sp <= 0) return 0;
-    ws_sp--;
-    if (ws_sp < WS_STACK_MAX && ws_stack[ws_sp].modified && ps2_ram) {
-        u32 cam = ws_stack[ws_sp].cam;
-        ps2_w32(cam + 0x00u, ws_stack[ws_sp].orig_pw);
-        ps2_w32(cam + 0x1A0u, ws_stack[ws_sp].orig_flags);
-    }
-    return 0;
-}
-
-/* 1 while a fullscreen 3D camera has built a frame recently */
-int ps2_ws_world(void) {
-    if (!atomic_load_explicit(&ws_3d_seen, memory_order_acquire)) return 0;
-    return (u32)(ps2_gs_frame_count - atomic_load_explicit(&ws_3d_frame, memory_order_relaxed)) <= 4u;
-}
+/* Set from the menu's thread, done at the next field. */
+static volatile int want_43;
+void ps2_settings_game_to_43(void) { want_43 = 1; }
 
 void ps2_settings_apply_game_patches(void) {
     static int logged = -1;
-    int active = ps2_cfg.widescreen && ps2_vk_display_aspect > 4.0f / 3.0f + 0.01f;
-    if (logged != active) {
-        float aspect = ps2_vk_display_aspect > 3.6f ? 3.6f : ps2_vk_display_aspect;
-        logged = active;
-        ps2_log("settings: widescreen view %s (native Hor+, aspect %.3f, horiz x%.3f)",
-                active ? "on" : "off", (double)aspect,
-                active ? (double)(aspect / (4.0f / 3.0f)) : 1.0);
+    static float logged_fov;
+    static u32 wrote[CAM_N];
+    if (!ps2_ram) return;
+    follow_sound_option();
+    /* The widescreen patch widens the view itself and expects the game in 4:3;
+     * with the game's own 16:9 as well, the picture is squeezed.  While the patch
+     * is on the game's option is held at 4:3, and put back afterwards. */
+    u32 screen = screen_byte();
+    if (screen) {
+        static int held;
+        u8 cur = ps2_r8(screen);
+        if (want_43) {       /* once: the game's options menu decides after this */
+            want_43 = 0;
+            held = 0;
+            cur &= (u8)~1u;
+            ps2_w8(screen, cur);
+        }
+        if (ps2_cfg.widescreen) {
+            if (cur & 1u) { held = 1; ps2_w8(screen, (u8)(cur & ~1u)); }
+        } else if ((ps2_cfg.game_169 || held) && !(cur & 1u)) {
+            held = 0;
+            ps2_w8(screen, (u8)(cur | 1u));
+        }
+    }
+    float extra = ps2_cfg.fov_extra;
+    float scale = extra > 0.0f ? fov_scale(extra) : 1.0f;
+    for (int i = 0; i < CAM_N; i++) {
+        u32 cur = ps2_r32(cam_addr[i]);
+        /* only a value the game shipped with, or one written here */
+        if (cur != cam_orig[i] && !(i < 2 && cur == cam_wide[i])
+            && !(wrote[i] && cur == wrote[i]))
+            continue;
+        u32 want = i < 2 && ps2_cfg.widescreen ? cam_wide[i] : cam_orig[i];
+        if (scale != 1.0f) {
+            float dist;
+            memcpy(&dist, &want, 4);
+            dist *= scale;
+            memcpy(&want, &dist, 4);
+        }
+        wrote[i] = want;
+        if (cur != want) ps2_w32(cam_addr[i], want);
+    }
+    if (logged != ps2_cfg.widescreen) {
+        logged = ps2_cfg.widescreen;
+        ps2_log("settings: widescreen patch %s", logged ? "on" : "off");
+    }
+    if (logged_fov != extra) {
+        logged_fov = extra;
+        ps2_log("settings: field of view +%.0f degrees", (double)extra);
     }
 }
 

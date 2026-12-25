@@ -10,8 +10,6 @@
 u8 *ps2_pt[PS2_PT_ENTRIES];
 u8 *ps2_ram;
 u8 *ps2_spr;
-float ps2_vk_display_aspect = 16.0f / 9.0f;
-u32 ps2_gs_frame_count;
 void ps2_log(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -52,14 +50,26 @@ int main(void) {
     ps2_ram = ram;
 
     ps2_settings_defaults(&ps2_cfg);
-    CHECK(ps2_cfg.preset == PS2_PRESET_LOW, "defaults are not Low");
-    CHECK(ps2_settings_preset_matches(&ps2_cfg) == PS2_PRESET_LOW, "defaults do not match Low");
-    CHECK(ps2_cfg.anisotropy == 0 && ps2_cfg.deinterlace == 1
-          && ps2_cfg.fxaa == 0 && ps2_cfg.sharpen == 0.0f && ps2_cfg.scale_filter == PS2_SCALE_BILINEAR
-          && ps2_cfg.aspect == PS2_ASPECT_STRETCH && ps2_cfg.present_mode == PS2_PRESENT_MAILBOX
+    const int want_preset = PS2_PRESET_HIGH;
+    CHECK(ps2_cfg.preset == want_preset, "defaults are not High");
+    CHECK(ps2_cfg.window_mode == PS2_WIN_BORDERLESS
+          && ps2_cfg.fullscreen_type == PS2_WIN_BORDERLESS, "window mode default");
+    CHECK(ps2_cfg.graphics_wait == 0 && ps2_cfg.frames_ahead == 2 && ps2_cfg.graphics_thread == 1
+          && ps2_cfg.keep_skipped == 0 && ps2_cfg.ordered_display == 0,
+          "timing defaults are not the usual behaviour");
+    CHECK(ps2_cfg.small_date_copies == 0 && ps2_cfg.skip_tex_decode == 0,
+          "trial options are not off by default");
+    CHECK(ps2_cfg.ao == 1 && ps2_cfg.ao_strength > 0.249f && ps2_cfg.ao_strength < 0.251f,
+          "ambient occlusion default is not on at 0.25");
+    CHECK(ps2_settings_preset_matches(&ps2_cfg) == want_preset, "defaults do not match their preset");
+    CHECK(ps2_cfg.texture_budget_mb == -1, "HD texture memory is not automatic by default (%d)",
+          ps2_cfg.texture_budget_mb);
+    CHECK(ps2_cfg.anisotropy == 8 && ps2_cfg.deinterlace == 1
+          && ps2_cfg.fxaa == 1 && ps2_cfg.deband == 1 && feq(ps2_cfg.sharpen, 0.2f) && ps2_cfg.scale_filter == PS2_SCALE_SHARP
+          && ps2_cfg.aspect == PS2_ASPECT_AUTO && ps2_cfg.present_mode == PS2_PRESENT_MAILBOX
           && ps2_cfg.window_w == 1280 && ps2_cfg.window_h == 896 && ps2_cfg.widescreen == 0
-          && ps2_cfg.internal_res == 1,
-          "defaults differ from the pre-menu renderer");
+          && ps2_cfg.internal_res == 3,
+          "defaults differ from the expected ones");
     for (int i = 0; i <= PS2_PRESET_ULTRA; i++) {
         ps2_settings s;
         ps2_settings_defaults(&s);
@@ -81,6 +91,19 @@ int main(void) {
         CHECK(ps2_settings_preset_matches(&s) == PS2_PRESET_CUSTOM, "Auto resolution kept High");
     }
 
+    {
+        ps2_settings s = ps2_cfg;
+        s.pad[PS2_ACT_CROSS][0] = 12345;
+        ps2_settings_native(&s);
+        CHECK(s.internal_res == 1 && s.fxaa == 0 && s.ao == 0 && s.deband == 0 && s.anisotropy == 0
+              && feq(s.sharpen, 0.0f) && s.texture_replacements == 0 && s.graphics_auto == 0,
+              "Native PS2 left a picture addition on");
+        CHECK(s.game_169 == 0 && s.movie_fill == 0 && s.auto_continue == 0 && s.post_stall == 0
+              && s.widescreen == 0 && feq(s.fov_extra, 0.0f) && s.audio_output == 0,
+              "Native PS2 left an added feature on");
+        CHECK(s.pad[PS2_ACT_CROSS][0] == 12345 && s.window_mode == ps2_cfg.window_mode,
+              "Native PS2 changed bindings or the window");
+    }
     CHECK(ps2_cfg.key[PS2_ACT_CROSS][0] == SDL_SCANCODE_X && ps2_cfg.key[PS2_ACT_START][0] == SDL_SCANCODE_RETURN
           && ps2_cfg.key[PS2_ACT_LS_UP][0] == SDL_SCANCODE_W && ps2_cfg.key[PS2_ACT_LS_UP][1] == SDL_SCANCODE_KP_8,
           "default keyboard map");
@@ -91,70 +114,71 @@ int main(void) {
     CHECK(ps2_cfg.deadzone == 0.0f && ps2_cfg.axis_scale == 1.0f && ps2_cfg.button_deadzone == 0.0f
           && ps2_cfg.invert[0] == 0 && ps2_cfg.invert[1] == 0 && ps2_cfg.diagonal == 1,
           "analog defaults");
-    CHECK(ps2_cfg.mouse_enabled == 0 && ps2_cfg.mouse_roll == 1 && ps2_cfg.mouse_invert_y == 0
-          && ps2_cfg.mouse_sens == 1.0f && ps2_cfg.mouse_look_sens == 1.0f
-          && ps2_cfg.mouse_look[0] == 0 && ps2_cfg.mouse_look[1] == 0, "the mouse is on by default");
+
 
     {
-        ps2_settings a;
-        ps2_settings_defaults(&a);
-        a.anisotropy = 8; a.fxaa = 1; a.sharpen = 0.3f; a.scale_filter = PS2_SCALE_SHARP;
-        a.brightness = -0.12f; a.gamma = 1.3f; a.window_mode = PS2_WIN_EXCLUSIVE;
-        a.fullscreen_type = PS2_WIN_EXCLUSIVE; a.fs_w = 1920; a.fs_h = 1080; a.fs_hz = 143.98f;
-        a.aspect = PS2_ASPECT_CUSTOM; a.aspect_custom = 2.1f; a.widescreen = 1; a.integer_scale = 1;
-        a.present_mode = PS2_PRESENT_IMMEDIATE; a.fps_limit = 90; a.show_fps = 1; a.ui_scale = 1.25f;
-        a.key[PS2_ACT_CROSS][1] = SDL_SCANCODE_SPACE;
-        a.pad[PS2_ACT_R2][1] = PS2_PADBIND_BUTTON(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
-        a.pad[PS2_ACT_UP][1] = PS2_PADBIND_HATDIR(0, 0);
-        a.pad[PS2_ACT_RIGHT][1] = PS2_PADBIND_HATDIR(0, 1);
-        a.pad[PS2_ACT_DOWN][1] = PS2_PADBIND_HATDIR(0, 2);
-        a.pad[PS2_ACT_LEFT][1] = PS2_PADBIND_HATDIR(0, 3);
-        CHECK(!strcmp(ps2_padbind_name_ex(PS2_PADBIND_HATDIR(0, 0), 0), "Hat 1 Up")
-              && !strcmp(ps2_padbind_name_ex(PS2_PADBIND_AXISDIR(2, 1), 0), "Axis 3+")
-              && !strcmp(ps2_padbind_name_ex(PS2_PADBIND_BUTTON(0), 0), "Button 1"),
-              "joystick binding labels");
-        a.deadzone = 0.15f; a.axis_scale = 1.4f; a.button_deadzone = 0.2f;
-        a.invert[0] = 2; a.invert[1] = 3; a.diagonal = 0;
-        a.square_latch = 1;
-        a.key[PS2_ACT_L1][1] = PS2_KEY_MOUSE + PS2_MOUSE_WHEEL_UP;
-        a.mouse_look[0] = SDL_SCANCODE_LALT; a.mouse_look[1] = PS2_KEY_MOUSE + SDL_BUTTON_MIDDLE;
-        a.mouse_enabled = 1; a.mouse_roll = 0; a.mouse_invert_y = 1; a.mouse_sens = 2.5f;
-        a.mouse_look_sens = 0.5f;
-        a.internal_res = 0;
-        snprintf(a.disc_path, sizeof a.disc_path, "C:/Games/PS2 #1/Ace Combat 5 (USA).iso");
-        a.preset = ps2_settings_preset_matches(&a);
-        ps2_cfg = a;
+        /* graphics_auto: High on a card with its own memory, Medium on integrated
+         * graphics, re-picked at each start until a graphics option is changed. */
+        ps2_settings_defaults(&ps2_cfg);
+        CHECK(ps2_cfg.graphics_auto == 1, "a new install does not pick its graphics");
+        ps2_settings_set_gpu(1);
+        CHECK(ps2_cfg.preset == PS2_PRESET_MEDIUM && ps2_cfg.internal_res == 2,
+              "integrated graphics did not get Medium");
+        CHECK(ps2_cfg.deband == 0, "debanding is on by default on integrated graphics");
+        ps2_settings_set_gpu(0);
+        CHECK(ps2_cfg.preset == PS2_PRESET_HIGH && ps2_cfg.internal_res == 3,
+              "a graphics card did not get High");
+        CHECK(ps2_cfg.deband == 1, "debanding is off by default on a graphics card");
+        ps2_cfg.deband = 0;
         ps2_settings_save();
-        memset(&ps2_cfg, 0, sizeof ps2_cfg);
+        CHECK(ps2_cfg.graphics_auto == 0, "turning debanding off kept the automatic choice");
+        ps2_settings_defaults(&ps2_cfg);
+        ps2_settings_set_gpu(1);
+        ps2_settings_defaults(&ps2_cfg);
+        CHECK(ps2_cfg.preset == PS2_PRESET_MEDIUM && ps2_cfg.graphics_auto == 1,
+              "Reset on integrated graphics is not Medium");
+        CHECK(ps2_cfg.deband == 0, "Reset on integrated graphics turned debanding on");
+        ps2_settings_save();
         ps2_settings_load();
-        ps2_settings *b = &ps2_cfg;
-        CHECK(strcmp(b->disc_path, a.disc_path) == 0,
-              "disc_path did not round-trip ('%s' vs '%s')", b->disc_path, a.disc_path);
-        CHECK(b->preset == a.preset && b->anisotropy == 8 && b->fxaa == 1 && feq(b->sharpen, 0.3f)
-              && b->scale_filter == PS2_SCALE_SHARP && feq(b->brightness, -0.12f) && feq(b->gamma, 1.3f),
-              "graphics fields did not round-trip");
-        CHECK(b->window_mode == PS2_WIN_EXCLUSIVE && b->fullscreen_type == PS2_WIN_EXCLUSIVE && b->fs_w == 1920
-              && b->fs_h == 1080 && feq(b->fs_hz, 143.98f) && b->aspect == PS2_ASPECT_CUSTOM
-              && feq(b->aspect_custom, 2.1f) && b->widescreen == 1 && b->integer_scale == 1
-              && b->present_mode == PS2_PRESENT_IMMEDIATE && b->fps_limit == 90 && b->show_fps == 1
-              && feq(b->ui_scale, 1.25f), "display fields did not round-trip");
-        CHECK(b->internal_res == 0, "internal resolution did not round-trip (%d)", b->internal_res);
-        CHECK(!memcmp(b->key, a.key, sizeof a.key) && !memcmp(b->pad, a.pad, sizeof a.pad),
-              "bindings did not round-trip");
-        CHECK(feq(b->deadzone, 0.15f) && feq(b->axis_scale, 1.4f) && feq(b->button_deadzone, 0.2f)
-              && b->invert[0] == 2 && b->invert[1] == 3 && b->diagonal == 0,
-              "analog fields did not round-trip");
-        CHECK(b->square_latch == 1, "the Square latch did not round-trip");
-        CHECK(b->mouse_enabled == 1 && b->mouse_roll == 0 && b->mouse_invert_y == 1 && feq(b->mouse_sens, 2.5f)
-              && feq(b->mouse_look_sens, 0.5f) && !memcmp(b->mouse_look, a.mouse_look, sizeof a.mouse_look),
-              "mouse fields did not round-trip");
+        ps2_settings_set_gpu(0);
+        CHECK(ps2_cfg.graphics_auto == 1 && ps2_cfg.preset == PS2_PRESET_HIGH,
+              "a saved automatic choice did not follow the graphics card");
+        ps2_cfg.internal_res = 4;
+        ps2_settings_save();
+        CHECK(ps2_cfg.graphics_auto == 0, "a changed graphics option kept the automatic choice");
+        ps2_settings_load();
+        ps2_settings_set_gpu(1);
+        CHECK(ps2_cfg.internal_res == 4 && ps2_cfg.graphics_auto == 0,
+              "a chosen setting was replaced by the automatic one");
+        FILE *f = fopen(ps2_settings_path(), "w");
+        fprintf(f, "[graphics]\ninternal_resolution = 1\n");
+        fclose(f);
+        ps2_settings_load();
+        ps2_settings_set_gpu(0);
+        CHECK(ps2_cfg.graphics_auto == 0 && ps2_cfg.internal_res == 1,
+              "a settings file without graphics_auto lost its graphics");
+        ps2_settings_set_gpu(0);         /* later defaults are a card's (High) */
+    }
+
+    {
+        ps2_settings_defaults(&ps2_cfg);
+        const int l1 = ps2_cfg.pad[PS2_ACT_L1][0], l2 = ps2_cfg.pad[PS2_ACT_L2][0];
+        CHECK(ps2_cfg.pad_layout == PS2_LAYOUT_CLASSIC, "default layout is not Classic");
+        ps2_settings_set_pad_layout(&ps2_cfg, PS2_LAYOUT_MODERN);
+        CHECK(ps2_cfg.pad[PS2_ACT_L1][0] == l2 && ps2_cfg.pad[PS2_ACT_L2][0] == l1, "Modern did not swap L1/L2");
+        ps2_settings_save();
+        ps2_settings_load();
+        CHECK(ps2_cfg.pad_layout == PS2_LAYOUT_MODERN && ps2_cfg.pad[PS2_ACT_L1][0] == l2,
+              "Modern layout did not survive a reload");
+        ps2_settings_set_pad_layout(&ps2_cfg, PS2_LAYOUT_CLASSIC);
+        CHECK(ps2_cfg.pad[PS2_ACT_L1][0] == l1, "Classic did not swap back");
+        ps2_settings_save();
     }
 
     {
         FILE *f = fopen(ps2_settings_path(), "w");
         fprintf(f, "[graphics]\nanisotropy = 7\npreset = 3\n[display]\nwindow_width = 10\naspect = 99\n"
                    "[analog]\ndeadzone = 5\naxis_scale = -4\nbutton_deadzone = -1\ninvert_left = 9\n"
-                   "[mouse]\nenabled = 7\nroll = 3\ninvert_y = 5\nsensitivity = 99\nlook_sensitivity = 0\n"
                    "[keyboard]\ncross = 999999 -3\n");
         fclose(f);
         ps2_settings_load();
@@ -164,19 +188,16 @@ int main(void) {
         CHECK(feq(ps2_cfg.deadzone, 1.0f) && feq(ps2_cfg.axis_scale, 0.01f)
               && ps2_cfg.button_deadzone == 0.0f && ps2_cfg.invert[0] == 3,
               "hand-edited analog values were not clamped");
-        CHECK(ps2_cfg.mouse_enabled == 1 && ps2_cfg.mouse_roll == 1 && ps2_cfg.mouse_invert_y == 1
-              && feq(ps2_cfg.mouse_sens, 3.0f) && feq(ps2_cfg.mouse_look_sens, 0.1f),
-              "hand-edited mouse values were not clamped");
-        CHECK(ps2_cfg.preset == PS2_PRESET_LOW, "a preset name that the fields contradict was kept (%d)",
+        /* anisotropy 7 is clamped to 0, which leaves the High fields as Custom */
+        CHECK(ps2_cfg.preset == PS2_PRESET_CUSTOM,
+              "a preset name that the fields contradict was kept (%d)",
               ps2_cfg.preset);
         f = fopen(ps2_settings_path(), "w");
-        fprintf(f, "[keyboard]\ncross = 516 519\nmouse_look = 513 44\n");
+        fprintf(f, "[keyboard]\ncross = 4100 4353\n");
         fclose(f);
         ps2_settings_load();
-        CHECK(ps2_cfg.key[PS2_ACT_CROSS][0] == PS2_KEY_MOUSE + SDL_BUTTON_X1
-              && ps2_cfg.key[PS2_ACT_CROSS][1] == PS2_KEY_MOUSE + PS2_MOUSE_WHEEL_DOWN
-              && ps2_cfg.mouse_look[0] == PS2_KEY_MOUSE + SDL_BUTTON_LEFT
-              && ps2_cfg.mouse_look[1] == SDL_SCANCODE_SPACE,
+        CHECK(ps2_cfg.key[PS2_ACT_CROSS][0] == PS2_KEYBIND_MOUSE(SDL_BUTTON_X1)
+              && ps2_cfg.key[PS2_ACT_CROSS][1] == PS2_KEYBIND_WHEEL_DOWN,
               "hand-written mouse bindings were not read");
         f = fopen(ps2_settings_path(), "w");
         fprintf(f, "[graphics]\ninternal_resolution = 99\n");
@@ -337,76 +358,177 @@ int main(void) {
     }
 
     {
-        /* native Hor+ widescreen camera hook (func_003207F8): widens proj_w (+0x00)
-         * by (display_aspect / (4/3)) and sets recompute flag (+0x1A0 bit 0) for
-         * fullscreen 3D cameras, restores both in after-hook, leaves offscreen RTs
-         * and 4:3 displays untouched. */
-        u32 cam = 0x00100000u, shadow_cam = 0x00100400u;
-        ps2_ctx ctx;
-        float pw = 640.0f, ph = 480.0f, spw = 256.0f, sph = 256.0f, got;
-        u32 pw_u, ph_u, spw_u, sph_u, cur;
-        memset(&ctx, 0, sizeof ctx);
-        memcpy(&pw_u, &pw, 4); memcpy(&ph_u, &ph, 4);
-        memcpy(&spw_u, &spw, 4); memcpy(&sph_u, &sph, 4);
-
-        /* fullscreen 512x448 camera */
-        ps2_w32(cam + 0x00u, pw_u);
-        ps2_w32(cam + 0x04u, ph_u);
-        ps2_w16(cam + 0x18u, 512u); ps2_w16(cam + 0x1Au, 448u);
-        ps2_w16(cam + 0x28u, 512u); ps2_w16(cam + 0x2Au, 448u);
-        ps2_w32(cam + 0x1A0u, 0u);
-
-        /* 16:9 widen + restore */
-        ctx.r[4].uw[0] = cam;
-        ps2_vk_display_aspect = 16.0f / 9.0f;
+        ps2_w32(0x00440828u, 0x440315C2u);
+        ps2_w32(0x0044082Cu, 0x441013D7u);
         ps2_cfg.widescreen = 1;
-        ps2_ws_cam_before(&ctx, NULL);
-        cur = ps2_r32(cam + 0x00u); memcpy(&got, &cur, 4);
-        CHECK(fabsf(got - 640.0f * (16.0f / 9.0f) / (4.0f / 3.0f)) < 0.05f,
-              "16:9 proj_w %f, wanted %.2f", got, 640.0f * (16.0f / 9.0f) / (4.0f / 3.0f));
-        CHECK((ps2_r32(cam + 0x1A0u) & 1u) == 1u, "recompute flag not set for 16:9");
-        CHECK(ps2_ws_world() == 1, "fullscreen 3D camera did not mark world active");
-        ps2_ws_cam_after(&ctx, NULL);
-        CHECK(ps2_r32(cam + 0x00u) == pw_u && ps2_r32(cam + 0x1A0u) == 0u,
-              "after-hook did not restore cam state");
-
-        /* 21:9 widen + restore */
-        ps2_vk_display_aspect = 21.0f / 9.0f;
-        ps2_ws_cam_before(&ctx, NULL);
-        cur = ps2_r32(cam + 0x00u); memcpy(&got, &cur, 4);
-        CHECK(fabsf(got - 640.0f * (21.0f / 9.0f) / (4.0f / 3.0f)) < 0.05f,
-              "21:9 proj_w %f", got);
-        ps2_ws_cam_after(&ctx, NULL);
-        CHECK(ps2_r32(cam + 0x00u) == pw_u, "after-hook did not restore 21:9 proj_w");
-
-        /* widescreen off: proj_w stays stock, recompute flag still forced & restored */
+        ps2_settings_apply_game_patches();
+        CHECK(ps2_r32(0x00440828u) == 0x43D638F3u && ps2_r32(0x0044082Cu) == 0x43EB7385u, "patch not applied");
         ps2_cfg.widescreen = 0;
-        ps2_ws_cam_before(&ctx, NULL);
-        CHECK(ps2_r32(cam + 0x00u) == pw_u, "proj_w changed with widescreen off");
-        CHECK((ps2_r32(cam + 0x1A0u) & 1u) == 1u, "recompute flag not forced on toggle off");
-        ps2_ws_cam_after(&ctx, NULL);
-        CHECK(ps2_r32(cam + 0x1A0u) == 0u, "flags not restored after toggle off");
-
-        /* 4:3 display with widescreen on: untouched proj_w */
+        ps2_settings_apply_game_patches();
+        CHECK(ps2_r32(0x00440828u) == 0x440315C2u && ps2_r32(0x0044082Cu) == 0x441013D7u, "patch not removed");
+        ps2_w32(0x00440828u, 0x12345678u);
         ps2_cfg.widescreen = 1;
-        ps2_vk_display_aspect = 4.0f / 3.0f;
-        ps2_ws_cam_before(&ctx, NULL);
-        CHECK(ps2_r32(cam + 0x00u) == pw_u, "4:3 display widened proj_w");
-        ps2_ws_cam_after(&ctx, NULL);
+        ps2_settings_apply_game_patches();
+        CHECK(ps2_r32(0x00440828u) == 0x12345678u, "patch overwrote an unexpected value");
+    }
 
-        /* small offscreen shadow/RT camera (256x256): never modified */
-        ps2_w32(shadow_cam + 0x00u, spw_u);
-        ps2_w32(shadow_cam + 0x04u, sph_u);
-        ps2_w16(shadow_cam + 0x18u, 256u); ps2_w16(shadow_cam + 0x1Au, 256u);
-        ps2_w16(shadow_cam + 0x28u, 256u); ps2_w16(shadow_cam + 0x2Au, 256u);
-        ps2_w32(shadow_cam + 0x1A0u, 0u);
-        ctx.r[4].uw[0] = shadow_cam;
-        ps2_vk_display_aspect = 16.0f / 9.0f;
-        ps2_ws_cam_before(&ctx, NULL);
-        CHECK(ps2_r32(shadow_cam + 0x00u) == spw_u && ps2_r32(shadow_cam + 0x1A0u) == 0u,
-              "offscreen 256x256 camera was modified");
-        ps2_ws_cam_after(&ctx, NULL);
-        ps2_cfg.widescreen = 0;
+    {
+        /* what the joystick and disc code keep in the file */
+        static const char disc[] = "C:/Games/PS2 #1/Ace Combat 5 (USA).iso";
+        ps2_settings_defaults(&ps2_cfg);
+        ps2_cfg.pad[PS2_ACT_UP][1] = PS2_PADBIND_HATDIR(0, 0);
+        ps2_cfg.pad[PS2_ACT_LEFT][1] = PS2_PADBIND_HATDIR(0, 3);
+        ps2_cfg.diagonal = 0;
+        ps2_cfg.interp_fps = 144;
+        snprintf(ps2_cfg.disc_path, sizeof ps2_cfg.disc_path, "%s", disc);
+        ps2_settings_save();
+        ps2_settings_defaults(&ps2_cfg);
+        ps2_settings_load();
+        CHECK(!strcmp(ps2_cfg.disc_path, disc), "disc_path did not round-trip ('%s')", ps2_cfg.disc_path);
+        CHECK(ps2_cfg.pad[PS2_ACT_UP][1] == PS2_PADBIND_HATDIR(0, 0)
+              && ps2_cfg.pad[PS2_ACT_LEFT][1] == PS2_PADBIND_HATDIR(0, 3), "hat bindings did not round-trip");
+        CHECK(ps2_cfg.diagonal == 0 && ps2_cfg.interp_fps == 144, "diagonal or interp_fps did not round-trip");
+        CHECK(!strcmp(ps2_padbind_name_ex(PS2_PADBIND_HATDIR(0, 0), 0), "Hat 1 Up")
+              && !strcmp(ps2_padbind_name_ex(PS2_PADBIND_AXISDIR(2, 1), 0), "Axis 3+")
+              && !strcmp(ps2_padbind_name_ex(PS2_PADBIND_BUTTON(0), 0), "Button 1"),
+              "joystick binding labels");
+        ps2_settings_defaults(&ps2_cfg);
+    }
+
+    {
+        ps2_map_zoom_state z = { 0, 0, 0 };
+        CHECK(ps2_map_zoom_update(&z, 0, 1) == -1 && ps2_map_zoom_update(&z, 0, 0) == -1, "a press in a menu moved the map zoom");
+        CHECK(ps2_map_zoom_update(&z, 1, 0) == 0, "a flight did not start at standard");
+        CHECK(ps2_map_zoom_update(&z, 1, 1) == 1 && ps2_map_zoom_update(&z, 1, 1) == 1, "one press was not one step");
+        CHECK(ps2_map_zoom_update(&z, 0, 0) == -1 && ps2_map_zoom_update(&z, 1, 0) == 1, "a pause lost the map zoom");
+        CHECK(ps2_map_zoom_update(&z, 2, 0) == 0, "the next flight kept the map zoom");
+    }
+    {
+        ps2_settings s;
+        float px = 0.0f, py = 0.0f;
+        ps2_settings_defaults(&s);
+        CHECK(s.mouse_flight == 0 && feq(s.mouse_sens, 0.6f) && feq(s.mouse_sens_y, 1.5f) && feq(s.mouse_centering, 3.0f) && feq(s.mouse_centering_y, 3.0f)
+              && s.mouse_return_roll == 1 && s.mouse_return_pitch == 1 && s.mouse_invert == 1,
+              "mouse flight defaults");
+        s.mouse_centering = s.mouse_centering_y = 0.0f; s.mouse_sens = 1.0f; s.mouse_sens_y = 1.0f;
+        ps2_mouse_stick_step(&s, &px, &py, 400.0f, 0.0f, 0.016f);
+        CHECK(feq(px, 1.0f) && feq(py, 0.0f), "400 pixels is not full deflection (%f)", px);
+        px = py = 0.0f; s.mouse_sens_y = 2.0f;
+        ps2_mouse_stick_step(&s, &px, &py, 0.0f, 100.0f, 0.016f);
+        CHECK(feq(py, 0.5f), "pitch sensitivity is separate (%f)", py);
+        px = py = 0.0f; s.mouse_sens_y = 1.0f;
+        ps2_mouse_stick_step(&s, &px, &py, 4000.0f, -4000.0f, 0.016f);
+        CHECK(feq(px, 1.0f) && feq(py, -1.0f), "the mouse stick is not limited to -1..1");
+        px = py = 0.0f;
+        ps2_mouse_stick_step(&s, &px, &py, 0.0f, 200.0f, 0.016f);
+        CHECK(feq(py, 0.5f), "default: mouse towards you pulls the stick back (%f)", py);
+        px = py = 0.0f;
+        s.mouse_invert = 0;
+        ps2_mouse_stick_step(&s, &px, &py, 0.0f, 200.0f, 0.016f);
+        CHECK(feq(py, -0.5f), "invert off (%f)", py);
+        s.mouse_centering = 1.0f;
+        px = 1.0f; py = 0.0f;
+        ps2_mouse_stick_step(&s, &px, &py, 0.0f, 0.0f, 1.0f);
+        CHECK(px > 0.36f && px < 0.37f, "centring after one second (%f)", px);
+        s.mouse_centering_y = 0.0f; px = py = 1.0f;
+        ps2_mouse_stick_step(&s, &px, &py, 0.0f, 0.0f, 1.0f);
+        CHECK(px < 0.37f && feq(py, 1.0f), "roll and pitch do not spring back separately (%f, %f)", px, py);
+        s.mouse_centering_y = 1.0f; s.mouse_return_roll = 0; px = py = 1.0f;
+        ps2_mouse_stick_step(&s, &px, &py, 0.0f, 0.0f, 1.0f);
+        CHECK(feq(px, 1.0f) && py < 0.37f, "a switched off axis springs back (%f, %f)", px, py);
+        {
+            /* stick up, down, left, right: a controller resting slightly down and right */
+            const float pad[4] = { 0.0f, 0.02f, 0.0f, 0.02f };
+            float v[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+            unsigned char x, y;
+            ps2_mouse_axis(&v[0], &v[1], -1.0f);
+            ps2_mouse_axis(&v[2], &v[3], -1.0f);
+            ps2_pad_stick(0.0f, 1.0f, 1, 0, pad, v, &x, &y);
+            CHECK(x == 0 && y == 0, "drift cancels the mouse (%u, %u)", x, y);
+        }
+        {
+            float l2 = 0.0f, r2 = 0.0f;
+            s.mouse_yaw = 0.0f;
+            ps2_mouse_yaw(&s, -1.0f, &l2, &r2);
+            CHECK(feq(l2, 0.0f) && feq(r2, 0.0f), "yaw with roll is off but yaws");
+            s.mouse_yaw = 0.5f;
+            ps2_mouse_yaw(&s, -1.0f, &l2, &r2);
+            CHECK(feq(l2, 0.5f) && feq(r2, 0.0f), "mouse left does not yaw left (%f, %f)", l2, r2);
+            l2 = 0.0f;
+            ps2_mouse_yaw(&s, 0.8f, &l2, &r2);
+            CHECK(feq(l2, 0.0f) && feq(r2, 0.4f), "mouse right does not yaw right (%f, %f)", l2, r2);
+            r2 = 0.0f;
+            ps2_mouse_yaw(&s, 0.01f, &l2, &r2);
+            CHECK(feq(r2, 0.0f), "a stick almost home holds the yaw button");
+        }
+        CHECK(s.map_zoom_cycle == 1 && ps2_map_zoom_pressure(&s, 0) == 0 && ps2_map_zoom_pressure(&s, 1) == 128
+              && ps2_map_zoom_pressure(&s, 2) == 255 && ps2_map_zoom_pressure(&s, 3) == 0, "map zoom defaults");
+        s.mouse_flight = 1;
+        ps2_settings_native(&s);
+        CHECK(s.map_zoom_cycle == 0, "Native PS2 left the map zoom stepping on");
+        CHECK(s.mouse_flight == 0, "Native PS2 left mouse flight on");
+        CHECK(!strcmp(ps2_key_name(PS2_KEYBIND_MOUSE(1)), "Mouse left")
+              && !strcmp(ps2_key_name(PS2_KEYBIND_MOUSE(4)), "Mouse side 1 (back)")
+              && !strcmp(ps2_key_name(PS2_KEYBIND_MOUSE(7)), "Mouse button 7")
+              && !strcmp(ps2_key_name(PS2_KEYBIND_WHEEL_UP), "Mouse wheel up"), "mouse binding names");
+    }
+
+    {
+        /* Native PS2: the game on 4:3 once, then its own menu decides. */
+        ps2_w32(0x004432ACu, 0x00200000u);
+        ps2_w8(0x00200000u, 1u);
+        ps2_settings_native(&ps2_cfg);
+        ps2_settings_game_to_43();
+        ps2_settings_apply_game_patches();
+        CHECK(!ps2_game_is_169(), "Native PS2 left the game on 16:9");
+        ps2_w8(0x00200000u, 1u);
+        ps2_settings_apply_game_patches();
+        CHECK(ps2_game_is_169(), "the game's own 16:9 choice was overridden afterwards");
+        ps2_w32(0x004432ACu, 0u);
+        ps2_settings_defaults(&ps2_cfg);
+    }
+
+    {
+        ps2_settings d;
+        ps2_settings_defaults(&d);
+        CHECK(d.record_seen_textures == 0 && d.texture_pack_autoscan == 0,
+              "texture pack options are not off by default");
+        ps2_settings_defaults(&ps2_cfg);
+        ps2_cfg.record_seen_textures = 1;
+        ps2_cfg.texture_pack_autoscan = 1;
+        ps2_settings_save();
+        ps2_settings_defaults(&ps2_cfg);
+        ps2_settings_load();
+        CHECK(ps2_cfg.record_seen_textures == 1 && ps2_cfg.texture_pack_autoscan == 1,
+              "texture pack options did not survive a save and load");
+        FILE *f = fopen(ps2_settings_path(), "w");
+        fprintf(f, "[graphics]\nrecord_seen_textures = 7\ntexture_pack_autoscan = -2\n");
+        fclose(f);
+        ps2_settings_load();
+        CHECK(ps2_cfg.record_seen_textures == 1 && ps2_cfg.texture_pack_autoscan == 0,
+              "texture pack options were not clamped (%d, %d)", ps2_cfg.record_seen_textures,
+              ps2_cfg.texture_pack_autoscan);
+    }
+    {
+        ps2_settings d;
+        ps2_settings_defaults(&d);
+        CHECK(d.texture_panel_fix == 1 && d.texture_ground_shade == 1,
+              "the flat panel shade or the ground shading is not on by default");
+        ps2_settings_defaults(&ps2_cfg);
+        ps2_cfg.texture_panel_fix = 0;
+        ps2_cfg.texture_ground_shade = 0;
+        ps2_settings_save();
+        ps2_settings_defaults(&ps2_cfg);
+        ps2_settings_load();
+        CHECK(ps2_cfg.texture_panel_fix == 0 && ps2_cfg.texture_ground_shade == 0,
+              "texture_panel_fix or texture_ground_shade did not survive a save and load");
+        FILE *f = fopen(ps2_settings_path(), "w");
+        fprintf(f, "[graphics]\ntexture_panel_fix = 5\ntexture_ground_shade = -3\n");
+        fclose(f);
+        ps2_settings_load();
+        CHECK(ps2_cfg.texture_panel_fix == 2 && ps2_cfg.texture_ground_shade == 0,
+              "texture options were not clamped (%d, %d)", ps2_cfg.texture_panel_fix,
+              ps2_cfg.texture_ground_shade);
     }
 
     printf("settings test: %s\n", fails ? "FAILED" : "all checks passed");

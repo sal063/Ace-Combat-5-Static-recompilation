@@ -39,6 +39,15 @@ float sprite_round(float t, uint mode, int origin, int pixel) {
     return halftexel + ((mode == 1u || pixel == origin) ? 1.0 : -1.0) / 64.0;
 }
 
+/* A replacement image larger than the texture: u is continuous, in the game's
+ * texels (texel i covers i..i+1); edge is half an image pixel in those units. */
+float hd_wrap(float u, uint mode, float lo, float hi, float size, bool own, float edge) {
+    if (mode == 0u) return own ? mod(u, max(size, 1.0)) : u;
+    if (mode == 1u) return clamp(u, edge, max(size - edge, edge));
+    if (mode == 2u) return clamp(u, lo + edge, max(hi + 1.0 - edge, lo + edge));
+    return float((int(floor(u)) & int(lo)) | int(hi)) + fract(u);
+}
+
 vec4 sample_region_repeat(vec2 tc) {
     vec2 lo = floor(tc), hi = lo + 1.0, w = fract(tc);
     ivec2 a, b, size = textureSize(tex, 0);
@@ -120,8 +129,8 @@ void main() {
     bool date  = ((f >> 22) & 1u) != 0u;
     bool datm  = ((f >> 23) & 1u) != 0u;
     if (date) {
-        float ad = texelFetch(dsttex, ivec2(gl_FragCoord.xy), 0).a;
-        if ((ad >= 1.0) != datm) discard;
+        vec4 dst = texelFetch(dsttex, ivec2(gl_FragCoord.xy), 0);
+        if ((dst.a >= 1.0) != datm) discard;
     }
 
     if (pc.flags.y != 0u) {
@@ -131,17 +140,34 @@ void main() {
         uint ruv = v_round_uv & (RUV_SPRITE - 1u);
         bool sprite = (v_round_uv & RUV_SPRITE) != 0u;
         bool rt_up = pc.tex_scale > 1.0;
+        bool hdtex = !rt_up
+                     && any(greaterThan(vec2(textureSize(tex, 0)), pc.img_size + 0.5));
+        vec2 gx = dFdx(tc), gy = dFdy(tc);
         ivec2 pix = ivec2(gl_FragCoord.xy);
         vec2 sub = vec2(0.0);
         if (pc.scale > 1.0) {
             vec2 nat = floor(gl_FragCoord.xy / pc.scale);
             sub = gl_FragCoord.xy - 0.5 - nat * pc.scale;
             pix = ivec2(nat);
-            if (point && (sprite || rt_up))
+            if (point && (sprite || rt_up) && !hdtex)
                 tc += (point_rows ? vec2(0.0) : tdx * ((nat.x + 0.5) * pc.scale - gl_FragCoord.x))
                     + tdy * ((nat.y + 0.5) * pc.scale - gl_FragCoord.y);
         }
-        if (point && ruv != 0u) {
+        if (point && sprite && hdtex) {
+            /* Where a sprite is drawn one texel to a native pixel, centre the
+             * texel the game would pick on that pixel, so the larger image
+             * lines up with it instead of straddling two texels. */
+            vec2 step1 = vec2(abs(gx.x), abs(gy.y)) * max(pc.scale, 1.0);
+            vec2 at = tc;
+            if (pc.scale > 1.0) {
+                vec2 mid = (floor(gl_FragCoord.xy / pc.scale) + 0.5) * pc.scale;
+                at += gx * (mid.x - gl_FragCoord.x) + gy * (mid.y - gl_FragCoord.y);
+            }
+            vec2 shift = floor(at + 1.0 / 32.0) + 0.5 - at;
+            if (abs(step1.x - 1.0) < 0.02) tc.x += shift.x;
+            if (abs(step1.y - 1.0) < 0.02) tc.y += shift.y;
+        }
+        if (point && ruv != 0u && !hdtex) {
             if (!point_rows)
                 tc.x = sprite_round(tc.x, ruv & 3u,
                     int((ruv >> 4) & 4095u) - 2048, pix.x);
@@ -151,14 +177,33 @@ void main() {
         if (!point && (f & (1u << 25)) != 0u) tc -= 0.5;
         vec2 unwrapped_tc = tc;
         bool own = any(notEqual(pc.img_size, pc.tex_size));
+        vec2 hd_uv = tc + (point ? 0.0 : 0.5);
         tc.x = gs_wrap(tc.x, pc.flags.z & 3u,
                        float(pc.clamp_uv.x), float(pc.clamp_uv.y),
                        pc.tex_size.x, own);
         tc.y = gs_wrap(tc.y, (pc.flags.z >> 2) & 3u,
                        float(pc.clamp_uv.z), float(pc.clamp_uv.w),
                        pc.tex_size.y, own);
+        /* The image holds only the CLAMP region (wrap bit 8): coordinates, once
+         * clamped, are counted from the region's corner. */
+        vec2 org = vec2(0.0);
+        if ((pc.flags.z & 0x100u) != 0u) {
+            if ((pc.flags.z & 3u) == 2u) org.x = float(pc.clamp_uv.x);
+            if (((pc.flags.z >> 2) & 3u) == 2u) org.y = float(pc.clamp_uv.z);
+        }
         vec4 t;
-        if (point) {
+        if (hdtex) {
+            /* Always filtered, with mip levels. */
+            vec2 edge = 0.5 * pc.img_size / vec2(textureSize(tex, 0));
+            hd_uv.x = hd_wrap(hd_uv.x, pc.flags.z & 3u,
+                              float(pc.clamp_uv.x), float(pc.clamp_uv.y),
+                              pc.tex_size.x, own, edge.x);
+            hd_uv.y = hd_wrap(hd_uv.y, (pc.flags.z >> 2) & 3u,
+                              float(pc.clamp_uv.z), float(pc.clamp_uv.w),
+                              pc.tex_size.y, own, edge.y);
+            t = textureGrad(tex, (hd_uv - org) / pc.img_size,
+                            gx / pc.img_size, gy / pc.img_size);
+        } else if (point) {
             ivec2 size = textureSize(tex, 0);
             ivec2 p = ivec2(floor(tc + (ruv == 0u ? 1.0 / 32.0 : 0.0)));
             if (rt_up) {
@@ -168,6 +213,7 @@ void main() {
                 if (tdy.y < 0.0) k.y = s - 1 - k.y;
                 p = p * s + k;
             }
+            p -= ivec2(org) * (rt_up ? int(pc.tex_scale + 0.5) : 1);
             p = ((p % size) + size) % size;
             t = texelFetch(tex, p, 0);
         } else if ((pc.flags.z & 3u) == 3u || ((pc.flags.z >> 2) & 3u) == 3u
@@ -178,11 +224,11 @@ void main() {
             bool hw_ok = wms != 3u && wmt != 3u
                       && (wms != 0u || (unwrapped_tc.x >= 0.0 && unwrapped_tc.x <= lim.x))
                       && (wmt != 0u || (unwrapped_tc.y >= 0.0 && unwrapped_tc.y <= lim.y));
-            if (hw_ok)      t = textureLod(tex, (tc + 0.5) / pc.img_size, 0.0);
+            if (hw_ok)      t = textureLod(tex, (tc - org + 0.5) / pc.img_size, 0.0);
             else if (rt_up) t = sample_region_repeat_up(unwrapped_tc);
             else            t = sample_region_repeat(unwrapped_tc);
         } else {
-            t = texture(tex, (tc + 0.5) / pc.img_size);
+            t = texture(tex, (tc - org + 0.5) / pc.img_size);
         }
         float af = c.a;
         vec3 rgb;

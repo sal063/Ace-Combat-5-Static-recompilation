@@ -1,6 +1,7 @@
 #include "ps2_runtime.h"
 #include "ps2_settings.h"
 #include "ps2_hle.h"
+#include "ps2_jetfix.h"
 #include "ps2_capture.h"
 #include "ps2_vk.h"
 #include "ps2_modapi.h"
@@ -611,6 +612,11 @@ const unsigned       ps2_symbol_count = 0u;
 
 volatile int ps2_capture_request;
 void ps2_modapi_field_tick(void) {}
+/* ps2_jetfix.c hooks guest functions, and a replay runs none. */
+int  ps2_jetfix_pause(void) { return 0; }
+void ps2_jetfix_resume(int paused) { (void)paused; }
+int  ps2_psm_available(void) { return 0; }
+u32  ps2_psm_flight(void) { return 1u; }
 void ps2_modapi_input(ps2_pad_state *pads, int ports) { (void)pads; (void)ports; }
 
 void ps2_capture_report(const char *why) { (void)why; }
@@ -621,7 +627,13 @@ void rn_dma_transfer_slow(int ch, u32 madr, u32 qwc, int after) {
     (void)ch; (void)madr; (void)qwc; (void)after;
 }
 unsigned ps2_vblank_budget(void) { return 0u; }
+
+void ps2_moviefill_field(void) {}
+int ps2_moviefill_active(void) { return 0; }
 void ps2_finish(const char *why) {
     fprintf(stderr, "[REPLAY] finish: %s\n", why ? why : "?");
     exit(0);
 }
+
+/* The replay runs no game code, so there is no save to load. */
+void ps2_continue_field(void) {}

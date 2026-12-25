@@ -1,3 +1,4 @@
+#include "ps2_settings.h"
 #include "ps2_runtime.h"
 #include "ps2_hle.h"
 #include "ps2_vfs.h"
@@ -858,12 +859,15 @@ static u64 nusndstr_census[NUSNDSTR_NCMD];
 static u64 nusndstr_lists, nusndstr_desync;
 static u32 nusndstr_seq_seen;
 static struct { u32 command, token; } nusndstr_ack[48];
-static u16 nusndstr_output_mode;
+/* 1 (stereo) is where NUSOUND.IRX on the disc starts its own copy; 0 folds
+ * every voice to mono.  The game's choice arrives as command 7. */
+static u16 nusndstr_output_mode = 1;
 static void nusndstr_volume_regs(u32 *left, u32 *right) {
     int l = (s16)*left, r = (s16)*right;
     l = l < -0x4000 ? -0x4000 : l > 0x3fff ? 0x3fff : l;
     r = r < -0x4000 ? -0x4000 : r > 0x3fff ? 0x3fff : r;
-    if (!nusndstr_output_mode) {
+    /* 5.1 overrides a monaural choice the game has already sent. */
+    if (!nusndstr_output_mode && ps2_cfg.audio_output != 1) {
         l = l < 0 ? -l : l;
         r = r < 0 ? -r : r;
         l = r = (l + r) / 2;
@@ -1037,7 +1041,16 @@ static u64 nusndstr_walk(u32 send, int ssize) {
             break;
         }
         case 7u:
-            nusndstr_output_mode = ps2_r16(send + off + 4u);
+        {
+            u16 mode = ps2_r16(send + off + 4u);
+            static unsigned logged;
+            if (mode != nusndstr_output_mode || logged < 4u) {
+                logged++;
+                ps2_log("nusndstr: the game sets sound output mode %u (was %u; 0 is mono)",
+                        mode, nusndstr_output_mode);
+            }
+            nusndstr_output_mode = mode;
+        }
             break;
         case 14u:
             ps2_spu2_voice_pitch(ps2_r8(send+off+8u),ps2_r16(send+off+20u));

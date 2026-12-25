@@ -1,16 +1,23 @@
+#include "ps2_jetfix.h"
 #include "ps2_runtime.h"
+#include "ps2_continue.h"
 #include "ps2_settings.h"
+#include "ps2_update.h"
 #include "ps2_hle.h"
 #include "ps2_statecap.h"
 #include "ps2_capture.h"
 #include "ps2_vk.h"
 #include "ps2_gfxq.h"
 #include "ps2_mod.h"
+#include "ps2_movie.h"
 #include "ps2_hook.h"
+#include "ps2_cockpit.h"
+#include "ps2_psm.h"
 #include "ps2_modapi.h"
 #include "ps2_vfs.h"
 #include "ps2_embedded.h"
 #include "rn.h"
+#include "ps2_texrep.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -335,6 +342,7 @@ void ps2_finish(const char *why) {
     u32 vu_unknown;
     watchdog_armed = 0;
     ps2_gfxq_drain();
+    ps2_texrep_report();
     ps2_gs_stats(&prims, &pixels, &regs);
     ps2_vu_stats(&vu_unknown);
     ps2_vk_stats(&vf, &vd, &vv, &vt);
@@ -377,6 +385,7 @@ void ps2_finish(const char *why) {
     ps2_cdvd_report();
     ps2_mod_report();
     ps2_hook_report();
+    ps2_jetfix_report();
     rn_tap_report();
     rn_intent_report();
     rn_fixes_report();
@@ -725,7 +734,7 @@ static int ps2_game_main(int argc, char **argv) {
             && !max_vblanks && !cap_path)
             hide_explorer_console();
 #endif
-        if (!is_unit_test) ps2_settings_load();
+        if (!is_unit_test) ps2_settings_load();   /* before ps2_gfxq_init, which reads the graphics thread option */
         if (!dir) dir = discover_data_dir(dir_auto, sizeof dir_auto);
         if (!disc && !is_unit_test) {
             disc = discover_disc(disc_auto, sizeof disc_auto);
@@ -847,10 +856,6 @@ static int ps2_game_main(int argc, char **argv) {
         extern void ps2_hook_selftest_attach(void);
         ps2_hook_selftest_attach();
     }
-    if (ps2_hook_before(0x003207F8u, ps2_ws_cam_before, NULL, 0, "widescreen view") < 0
-        || ps2_hook_after(0x003207F8u, ps2_ws_cam_after, NULL, 0, "widescreen view") < 0)
-        ps2_log("settings: widescreen view cannot hook the camera matrix builder; "
-                "the 3D picture will not be widened");
     if (load_image(dir, explicit_dir) != 0) {
         char msg[1536];
         snprintf(msg, sizeof msg,
@@ -862,6 +867,9 @@ static int ps2_game_main(int argc, char **argv) {
         return 1;
     }
     ps2_mod_init();
+    ps2_jetfix_attach();
+    ps2_psm_attach();
+    ps2_cockpit_attach();
     if (!disc || ps2_vfs_open(disc) != 0) {
         char msg[1536];
         if (!disc) {
@@ -890,12 +898,14 @@ static int ps2_game_main(int argc, char **argv) {
             ps2_settings_save();
         }
     }
+    ps2_movie_attach();
     ps2_mod_start();
     rn_init();
     rn_dump_init();
     rn_vp_init();
     rn_intent_init();
     rn_fixes_init();
+    ps2_continue_attach();
     if (want_selftest) {
         int bad;
         ps2_sif_hle_init();
@@ -912,6 +922,9 @@ static int ps2_game_main(int argc, char **argv) {
     }
     video_active = want_video;
     ps2_audio_start();
+    /* Hidden and headless runs stay off the network. */
+    if (ps2_cfg.check_updates && ((want_video && !want_hidden) || getenv("PS2_UPDATE_TEST")))
+        ps2_update_check();
 
     ps2_cpu.r[29].ud[0] = 0x01FFFF00u;
     ps2_cpu.r[28].ud[0] = 0;
@@ -944,6 +957,7 @@ static int ps2_game_main(int argc, char **argv) {
         u64 prims, pixels, regs;
         u32 vu_unknown;
         ps2_gfxq_drain();
+        ps2_texrep_report();
         ps2_gs_stats(&prims, &pixels, &regs);
         ps2_vu_stats(&vu_unknown);
         ps2_log("---- run summary ----");

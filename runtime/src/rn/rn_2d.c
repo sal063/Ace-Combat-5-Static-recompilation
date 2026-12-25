@@ -68,7 +68,7 @@ static void reanchor(void) {
     u32 fbw = 0;
     if (!ps2_cfg.widescreen || ps2_cfg.hud_layout != PS2_HUD_CENTERED) return;
     if (el.flags & RN_G_WORLD) return;
-    if (!(ps2_vk_display_aspect > 1.34f) || !ps2_ws_world()) return;
+    if (!(ps2_vk_display_aspect > 1.34f)) return;
     for (u32 i = 0; i < el.n; i++) {
         const held_prim *h = &el.held[i];
         if (h->st.rt != 0u) continue;

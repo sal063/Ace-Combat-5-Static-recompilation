@@ -1112,6 +1112,7 @@ static u32 hw_read32(u32 a) {
     case 0x1000F000u: ps2_kernel_poll_vblank(); return intc_stat_read(intc_stat);
     case 0x1000F010u: return intc_mask;
     case 0x1000F520u: return d_enable;
+    case 0x10003C00u: ps2_gfxq_path_query(); return 0;   /* VIF1_STAT */
     default: break;
     }
     if (a >= 0x1000F200u && a < 0x1000F300u) return ps2_sif_reg_read(a);
@@ -1358,6 +1359,12 @@ u64 ps2_gs_priv_read(u32 addr) {
     if (addr == 0x12001000u) return gs_csr;
     if (addr == 0x12001010u) return gs_imr;
     return gs_priv_ee[idx & 0x1FFu];
+}
+
+/* The privileged registers as written in queue order: what the graphics thread
+ * has reached, not the newest value the game has written. */
+u64 ps2_gs_priv_read_ordered(u32 addr) {
+    return gs_priv[((addr & 0x1FF0u) >> 4) & 0x1FFu];
 }
 
 void ps2_gs_vblank(void) {

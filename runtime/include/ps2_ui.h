@@ -24,6 +24,8 @@ typedef struct {
 int  ps2_ui_init(const ps2_ui_init_info *info);
 void ps2_ui_shutdown(void);
 int  ps2_ui_event(const SDL_Event *e);
+/* Once per presented frame: hides an idle mouse pointer. */
+void ps2_ui_cursor_idle(void);
 int  ps2_ui_visible(void);
 void ps2_ui_set_visible(int on);
 int  ps2_ui_blocks_game_input(void);
@@ -47,7 +49,6 @@ SDL_JoystickID ps2_video_controller_id(void);
 const char *ps2_video_controller_name(void);
 int ps2_video_controller_is_gamepad(void);
 float ps2_video_pad_action(int act);
-int ps2_video_square_step(void);
 void ps2_video_select_gamepad(SDL_JoystickID id);
 void ps2_video_render_info(ps2_render_info *out);
 

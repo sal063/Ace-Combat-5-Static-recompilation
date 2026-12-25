@@ -12,23 +12,25 @@ There's no game code or assets in this repo. You bring your own copy of the game
 
 **On a Mac?** See [BUILD_MACOS.md](BUILD_MACOS.md) for Apple Silicon build steps.
 
-## Quick Start (Prebuilt Release)
+## Quick Start (prebuilt release)
 
 If you downloaded a prebuilt release instead of compiling from source, you do **not** need MSYS2, CMake, Ninja, Python, or the Vulkan SDK:
 
 1. Obtain your own copy of **Ace Combat 5: The Unsung War (USA, `SLUS-20851`)** as a `.iso` (or extracted disc folder).
 2. Double-click `ac5.exe` to play (or place your `.iso` next to `ac5.exe`, or drag and drop the `.iso` onto `ac5.exe`). If no disc is found nearby, `ac5.exe` opens a file picker to select your `.iso` and remembers it in `ac5_settings.ini`.
-3. Press **F4** (or **Select + Start** on a controller) at any time to open the settings menu.
+3. Press **F4** (or click both sticks together, or press **Select + Start**, on a controller) at any time to open the settings menu.
 
-`ac5.exe` is completely self-contained on Windows (SDL3, winpthread, compiled shaders, and `ps2_image.bin` are built into the executable — no `.bat` launcher, external DLLs, or `shaders/` folder required). Allow ~20 seconds on the initial black screen while the game boots.
+`ac5.exe` is completely self-contained on Windows (SDL3, winpthread, compiled shaders, and `ps2_image.bin` are built into the executable). Allow ~20 seconds on the initial black screen while the game boots.
 
-## Building from Source
+## Quick setup (building from source)
 
-### What you need
+Double-click `Setup-AC5.bat`. It does steps 1 to 4 below: it asks for your disc image and checks it, gets any missing build tools from MSYS2 (asking first; `glslc` comes from there too, so you don't need the Vulkan SDK), recompiles into `generated/`, builds into `build/gcc`, and writes `Play-AC5.bat`, which starts the game. It takes a while the first time. If it stops, run it again and it carries on. It then offers the HD HUD texture pack by [OstrichMods](https://ostrichmods.com/trilogy.html), downloaded from the author's own link (`-NoHud` skips it). It never downloads game files, and you still need your own disc image. Keep that image where it is, because the game reads it every time it starts.
+
+## What you need
 
 - **The game.** The US release, serial SLUS-20851, as an ISO or as the extracted disc files. Other regions won't work because the config files are tied to addresses in the US executable.
 - **64-bit Windows, Linux (including Steam Deck), or Apple Silicon macOS** and a GPU with a Vulkan 1.2+ driver supporting Dynamic Rendering.
-- **On Windows:** **[MSYS2](https://www.msys2.org)**, for GCC and SDL3. In the MSYS2 UCRT64 shell run:
+- **On Windows:** **[MSYS2](https://www.msys2.org)**, for GCC and SDL3 (3.4.0 or newer; an older install needs the same command again to upgrade). In the MSYS2 UCRT64 shell run:
 
   ```
   pacman -S mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-sdl3 mingw-w64-ucrt-x86_64-pkgconf
@@ -141,15 +143,20 @@ The window stays black for about 20 seconds before the first picture. That's nor
 
 Where your stuff goes:
 
-- Saves are written to a `saves` folder next to `ac5.exe` (or an existing `./saves` folder in the working directory; set `PS2_SAVE_DIR` to override). The memory card files get created the first time the game touches them. These are this runtime's own format, not PCSX2 memory cards. To bring a PCSX2 save over, run `python tools/import_pcsx2_save.py path\to\Mcd001.ps2 saves\card0.ps2mc`. It backs up the old card first.
+- Saves are written to a `saves` folder. The game uses the first card with saves on it in the folder you started it from, the root of this repo, or next to `ac5.exe`, and a new card goes in the root of this repo (or next to `ac5.exe` if you moved it out of the build folder). The memory card files get created the first time the game touches them. Set `PS2_SAVE_DIR` if you want them somewhere else. These are this runtime's own format, not PCSX2 memory cards. To bring a PCSX2 save over, run `python tools/import_pcsx2_save.py path\to\Mcd001.ps2 saves\card0.ps2mc`. It backs up the old card first.
+- A save the game is rewriting stays on the card file until the new one is complete. Before the first change of each session the card is copied to `card0.ps2mc.bak1`; `.bak2` and `.bak3` are from the sessions before. To go back to one, close the game and rename it to `card0.ps2mc`. Set `PS2_TRACE_MC=1` to log card calls.
 - Settings are saved to `ac5_settings.ini` next to `ac5.exe`.
+- When the game starts it asks GitHub for the number of this project's latest release. If there is a newer one, a line says so for 10 seconds, and the menu has a button that opens the release page. Nothing is downloaded or installed. You can turn the check off in the menu (Quick tab), or with `check_for_updates = 0` in the settings file.
 - Compiled graphics pipelines are cached in `ac5_pipelines.cache` and `ac5_pipelines.keys` next to `ac5.exe`, so a state that was compiled once doesn't cause a stutter the next time it shows up. Deleting them is harmless, they just get rebuilt.
+- At start-up the save you last used is loaded, so Campaign offers Continue. **Continue from the latest save** turns this off.
 
 ### Controls
 
 Controllers go through SDL, supporting both standard gamepads and generic USB joysticks / flight sticks (such as the Logitech Extreme 3D Pro, including axes, buttons, and POV hats). For gamepads, buttons map by position: the bottom face button is Cross, right is Circle, left is Square, top is Triangle. Bumpers are L1/R1, triggers are L2/R2, clicking the sticks gives L3/R3, and Back and Start are Select and Start. For flight sticks, pick your device in the **Controller** tab of the F4 menu and click each action to bind axes, buttons, or hat directions.
 
 Press **F4** (or **Select + Start** on a gamepad) to open the settings menu, where you can also configure true Hor+ widescreen/ultrawide support, high frame rate transform interpolation (>60 FPS), internal resolution, and mouse flight.
+
+L1, R1, L2 and R2 all keep a trigger's analog travel. To throttle with the triggers and yaw with the bumpers, like newer Ace Combat games, bind the triggers to L1/R1 and the bumpers to L2/R2.
 
 L1, R1, L2 and R2 all keep a trigger's analog travel. To throttle with the triggers and yaw with the bumpers, like newer Ace Combat games, bind the triggers to L1/R1 and the bumpers to L2/R2.
 
@@ -166,14 +173,54 @@ Keyboard defaults:
 
 You can rebind all of it in the settings menu.
 
-The mouse can fly too: tick Fly with the mouse under Keyboard & mouse in the settings menu, where mouse buttons and the wheel also bind like keys. Opening the menu gives the cursor back.
+**Controller layout** can be Classic (the PS2's, as above) or Modern, which swaps L1 with L2, R1 with R2, and Square with Select.
+
+Mouse buttons and the wheel can be bound like keys.
+
+**Fly with the mouse** (experimental, off by default) makes mouse movement push the left stick, which springs back to centre; **Yaw with roll** can add rudder to sideways movement. Sensitivity, pitch direction, and the spring back (separate for roll and pitch) are in the Keyboard tab.
+
+Each press of Square steps the map zoom through standard, medium, and big. Turn off **Square steps the map zoom** to make it a plain button.
 
 Other keys:
 
-- **F4** opens and closes the settings menu
+- **F4**, clicking both sticks together, or **Select + Start** opens and closes the settings menu
 - **F11** or **Alt+Enter** toggles fullscreen
+- **F12** saves the window as a PNG in a `screenshots` folder next to the settings file (they contain the game's artwork, so keep them for your own use)
 - **Esc** asks before quitting (Enter or Y quits, Esc or N cancels), or closes the settings menu if it's open
-- **F6 to F10** are debugging hotkeys (captures and state dumps), you can ignore them
+- **F1** cycles ambient occlusion: off, on, and occlusion only
+- **F2** and **F3** are depth views for debugging: F3 cycles off, grey, and bands, and F2 picks which buffer is shown. They are off unless you tick **Cycle debug views** in the Keyboard tab or set `debug_views = 1` under `[input]` in the settings file
+- **Diagnostic capture buttons** (F5 to F10) are off unless you tick **Diagnostic capture buttons** in the Keyboard tab or set `debug_hotkeys = 1` under `[input]` in the settings file:
+  - **F5** saves a scene capture (picture, draw list, and textures) into the `captures` folder
+  - **F6** starts or stops a graphics recording
+  - **F7** traces the next frame's draw calls to the log
+  - **F8** captures the machine state
+  - **F9** captures the graphics data for the current screen
+  - **F10** turns extra diagnostic counters on or off
+
+### Field of view and post-stall manoeuvres
+
+Both are off until you turn them on in the menu (F4) or in `ac5_settings.ini`.
+
+- `[display] fov_extra`: 0 to 30 degrees added to the view in missions.
+- `[game] post_stall = 1`: cobra and kulbit. Below 550 km/h hold L1+R1 and pull back; let go for a cobra, keep holding for a kulbit. The behaviour follows the PC mod "ACZ Enhanced Gunplay" by Volcano Water, Gamingroach, and SuperOstrich; all credit to them.
+
+## Texture packs
+
+The game can draw replacement textures in place of its own. No textures come with this project; you bring your own.
+
+Make a `texture_replacements` folder in the folder you start the game from and put a pack's PNG files in it (`PS2_TEXREP_DIR` moves it). The files have to be named the way PCSX2 names texture packs and made for the US disc (SLUS-20851). They can sit in subfolders. **Use replacement textures** in the menu (F4) turns them on and off.
+
+Larger (HD) files work too; use 2x or 4x the original size, and the menu sets how much graphics memory they may use. If two folders hold the same name, list the folders in `texture_replacements\priority.txt`, the winner first.
+
+Give each pack its own folder. The **Textures** tab lists the packs, with a switch for each and a button to rescan while the game runs. A `priority.txt` line starting with `-` turns that pack off. To find out why a file isn't picked up:
+
+```powershell
+python tools\texpacks\texpack_check.py texture_replacements
+```
+
+**Save textures to texture_dumps** in the menu saves what the game draws, so you can look at it. Those file names are not the names a pack uses.
+
+Packs hold game artwork, so don't share them or commit them to a repository.
 
 ## Mods
 
@@ -194,6 +241,28 @@ To name files inside `DATA.PAC` you need `config/pac_names.txt`, which is alread
 If the game misbehaves, set `PS2_NO_MODS=1` first. That turns the whole mod layer off, and if the problem is still there, it isn't a mod. `PS2_MOD_DIR` loads mods from a different folder. The log ends with a summary of every mod, conflict, hook and patch.
 
 `tests/mods` has the mods I test the mod layer with. `python tools/make_test_mods.py` adds the ones that need files from your own disc, because those can't be in the repo.
+
+## Replacement cutscenes
+
+A video of your own can be shown instead of one of the game's movies. Put it in a `movie_replacements` folder in whatever folder you start the game from, as `.mp4` or `.webm`, named after the movie: `movie00` to `movie30` (`MOVIE.PAC`), `movie_ne00` to `movie_ne02` (`MOVIE_NE.PAC`) or `brief00` to `brief31` (`BRIEF.PAC`). The log prints each movie's name as it starts, so you can find the one you want. `PS2_MOVIE_DIR` moves the folder.
+
+The video has to hold the same pictures as the original, one for one, or run at a higher frame rate. The game's sound, subtitles, timing, and skipping stay as they are. It is decoded by Windows (Media Foundation), so which codecs work depends on your Windows; on other systems the game's own picture is shown. No videos come with this project.
+
+## Picture and sound
+
+These are in the settings menu (F4).
+
+**Ambient occlusion** (experimental) darkens creases in the 3D scene, such as terrain folds. The HUD, clouds, and sky are not shaded.
+
+**Debanding** smooths the faint stripes in skies and haze.
+
+The graphics preset follows your graphics chip at each start: High on a card with its own memory, Medium on integrated graphics. Debanding is on only with a card. Picking a preset or changing a graphics option keeps your choice instead.
+
+**16:9**: the game's own screen setting is kept on 16:9 (**Set native 16:9 on game by default**), and **Cutscenes fill the screen** removes the black bar under story cutscenes, cropping about 5% at each side.
+
+**Speakers** can be set to 5.1 surround, upmixed from the game's stereo mix. It needs Windows set up for 5.1 or 7.1 speakers.
+
+**Native PS2** sets every option back to the game as the PS2 had it. It asks first, and leaves fixes, window settings, and control bindings alone.
 
 ## Optional: recompile the VU1 microprograms as well
 

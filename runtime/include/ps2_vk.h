@@ -62,12 +62,14 @@ typedef struct ps2_vk_state {
     int colclip;
     u32 emitter;
     int native_region;
+    u32 movie;             /* ps2_movie.h tag of a movie strip, or 0 */
 } ps2_vk_state;
 
 enum { PS2_VK_POINTS = 0, PS2_VK_LINES = 1, PS2_VK_TRIANGLES = 2 };
 
 int  ps2_vk_enabled(void);
 int  ps2_vk_closed(void);
+void ps2_vk_capture_scene(void);      /* what F5 does */
 
 void ps2_vk_draw(int topology, const ps2_vk_state *st,
                  const ps2_vk_vertex *v, int n);
@@ -138,6 +140,13 @@ u32  ps2_vk_texture_native_find(u64 key, u32 hash, u32 w, u32 h);
 u32  ps2_vk_texture_native_rgba(u64 key, u32 hash, const u8 *rgba, u32 w, u32 h);
 const u8 *ps2_vk_texture_pixels(u32 idx);
 void ps2_vk_texture_size(u32 idx, u32 *w, u32 *h);
+/* The entry already stored under this key, version, and size, or 0xFFFFFFFF. */
+u32  ps2_vk_texture_find(u64 key, u32 hash, u32 w, u32 h);
+/* Records (or clears, with 0) the larger replacement for an entry, a
+ * ps2_texhd reference.  Draws sample it once it is on the GPU. */
+void ps2_vk_texture_replace(u32 idx, u32 ref);
+/* In ps2_gs.c: how much whole-page ground was given a tile replacement. */
+void ps2_gs_ground_report(void);
 
 void ps2_vk_invalidate(u32 base, u32 size);
 

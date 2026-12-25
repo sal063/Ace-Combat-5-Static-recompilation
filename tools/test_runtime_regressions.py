@@ -16,7 +16,7 @@ harness = r'''
 #include "ps2_runtime.h"
 #include <stdio.h>
 void ps2_preempt(void) {}
-void ps2_vu_control_stop(ps2_ctx *ctx, u32 v) { (void)ctx; (void)v; }
+void ps2_vu_control_stop(ps2_ctx *c, u32 v) { abort(); }
 u32 ps2_loop_ctr;
 void ps2_loop_service(void) {}
 const ps2_func_entry ps2_func_table[1] = {{0}};
@@ -40,7 +40,7 @@ harness += cleanup_source[start:end]
 harness += cleanup_source[start:end].replace('func_00356C38', 'old_cleanup_entry').replace('    goto L_00356C38;\n', '')
 words = [0x50800001, 0, 0, 0, 0x48428800, 0x03E00008, 0]
 insns = {0x1000+i*4: decode(w, 0x1000+i*4) for i,w in enumerate(words)}
-fn = SimpleNamespace(entry=0x1000, addrs=[0x1000,0x1008,0x100C,0x1010,0x1014], labels={0x1008}, delay_slots=set())
+fn = SimpleNamespace(entry=0x1000, addrs=[0x1000,0x1008,0x100C,0x1010,0x1014], labels={0x1008}, delay_slots=[0x1004])
 program = SimpleNamespace(insns=insns, names={}, functions={0x1000:fn}, switches={}, in_text=lambda a: a in insns)
 harness += Emitter(program).emit_function(fn)
 harness += r'''

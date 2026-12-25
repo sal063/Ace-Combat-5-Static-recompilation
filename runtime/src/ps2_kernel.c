@@ -1,6 +1,8 @@
 #include "ps2_runtime.h"
+#include "ps2_continue.h"
 #include "ps2_hle.h"
 #include "ps2_statecap.h"
+#include "ps2_jetfix.h"
 #include "ps2_modapi.h"
 #include "ps2_settings.h"
 
@@ -528,6 +530,7 @@ void ps2_preempt(void) {
     int self;
     ps2_preempt_calls++;
     check_thread_termination();
+    int jet_paused = ps2_jetfix_pause();
     if (in_intr) {
         static int said;
         if (!said && ps2_dmac_pending()) {
@@ -536,6 +539,7 @@ void ps2_preempt(void) {
                     "DMAC status %03X pending -- nothing can be delivered here",
                     ps2_dmac_pending());
         }
+        ps2_jetfix_resume(jet_paused);
         return;
     }
     pthread_mutex_lock(&ee_lock);
@@ -554,6 +558,7 @@ void ps2_preempt(void) {
     }
     pthread_mutex_unlock(&ee_lock);
     offer_token();
+    ps2_jetfix_resume(jet_paused);
 }
 
 static void sys_exit_thread(int delete_it) {
@@ -995,14 +1000,18 @@ void ps2_syscall(ps2_ctx *ctx) {
     }
 }
 
+void ps2_moviefill_field(void);
+
 static void deliver_vblank(void) {
     memset(&intr_ctx.r[0], 0, sizeof(intr_ctx.r));
     intr_ctx.r[29].ud[0] = intr_stack_top;
     intr_ctx.cop0[12] = 0x70000000u;
+    ps2_moviefill_field();
     ps2_gs_vblank();
     ps2_timers_tick();
     ps2_pad_latch();
     ps2_settings_apply_game_patches();
+    ps2_continue_field();
     ps2_modapi_field_tick();
     if (vsync_flag_ptr) ps2_w32(vsync_flag_ptr, vsync_flag_val);
     ps2_kernel_run_intc(&intr_ctx, 2);
