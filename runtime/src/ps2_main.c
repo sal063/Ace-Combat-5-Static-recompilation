@@ -114,8 +114,53 @@ static int load_image(const char *dir, int explicit_dir) {
             return 0;
         }
     }
-    fprintf(stderr, "cannot open memory image '%s'\n",
-            (dir && *dir) ? path : image_path);
+    return -1;
+}
+
+/* The same image, made from the game's own executable on the player's disc.
+ * Released builds carry no game files, so this is how they get it. */
+#define DISC_EXE      "SLUS_208.51"
+#define DISC_EXE_FNV  0x4381B6E80E20BC93ULL     /* the US release, SLUS-20851 */
+static int load_image_from_disc(void) {
+    const ps2_disc_file *f = ps2_vfs_find(DISC_EXE);
+    u8 *dst = ps2_ram + (ps2_image_base & (PS2_RAM_SIZE - 1u)), *b;
+    u32 size, entry, phoff, loaded = 0;
+    u16 phnum;
+    u64 h = 0xCBF29CE484222325ull;
+    if (!f || f->size < 52 || f->size > (16 << 20)) {
+        ps2_log("image: no usable %s on the disc", DISC_EXE);
+        return -1;
+    }
+    size = (u32)f->size;
+    b = (u8 *)malloc(size);
+    if (!b || ps2_vfs_read(f, 0, size, b) != (int)size || memcmp(b, "\177ELF\1\1", 6) != 0)
+        goto bad;
+    memcpy(&entry, b + 24, 4);
+    memcpy(&phoff, b + 28, 4);
+    memcpy(&phnum, b + 44, 2);
+    if (entry != ps2_entry_point || (u64)phoff + (u64)phnum * 32u > size) goto bad;
+    memset(dst, 0, ps2_image_size);
+    for (u32 i = 0; i < phnum; i++) {
+        u32 p[6];                       /* type, offset, vaddr, paddr, filesz, memsz */
+        memcpy(p, b + phoff + i * 32u, sizeof p);
+        if (p[0] != 1u) continue;
+        if (p[2] < ps2_image_base || (u64)p[1] + p[4] > size || p[4] > p[5]
+            || (u64)(p[2] - ps2_image_base) + p[5] > ps2_image_size) goto bad;
+        memcpy(dst + (p[2] - ps2_image_base), b + p[1], p[4]);
+        loaded += p[4];
+    }
+    if (!loaded) goto bad;
+    for (u32 i = 0; i < size; i++) h = (h ^ b[i]) * 0x100000001B3ull;
+    if (h != DISC_EXE_FNV)
+        ps2_log("warning: %s on this disc is not the unmodified US release this program "
+                "was made from; the game may misbehave", DISC_EXE);
+    ps2_log("image: %u bytes loaded from %s on the disc at %08X", loaded, DISC_EXE,
+            ps2_image_base);
+    free(b);
+    return 0;
+bad:
+    free(b);
+    ps2_log("image: %s on the disc is not the US release's executable", DISC_EXE);
     return -1;
 }
 
@@ -856,20 +901,8 @@ static int ps2_game_main(int argc, char **argv) {
         extern void ps2_hook_selftest_attach(void);
         ps2_hook_selftest_attach();
     }
-    if (load_image(dir, explicit_dir) != 0) {
-        char msg[1536];
-        snprintf(msg, sizeof msg,
-                 "Could not find ps2_image.bin (looked in '%s').\n\n"
-                 "Make sure ps2_image.bin is next to ac5.exe (or inside generated/), "
-                 "or pass --data <folder>.", dir);
-        show_startup_error(want_video && !want_hidden && !want_selftest,
-                           "Ace Combat 5 - Missing Data Image", msg);
-        return 1;
-    }
+    int have_image = load_image(dir, explicit_dir) == 0;
     ps2_mod_init();
-    ps2_jetfix_attach();
-    ps2_psm_attach();
-    ps2_cockpit_attach();
     if (!disc || ps2_vfs_open(disc) != 0) {
         char msg[1536];
         if (!disc) {
@@ -898,6 +931,18 @@ static int ps2_game_main(int argc, char **argv) {
             ps2_settings_save();
         }
     }
+    if (!have_image && load_image_from_disc() != 0) {
+        const char *msg = "The game's executable (SLUS_208.51) could not be read from the disc.\n\n"
+                          "Use an unmodified US copy of Ace Combat 5 (NTSC-U, SLUS-20851). "
+                          "Other regions do not work.";
+        ps2_log("error: %s", msg);
+        show_startup_error(want_video && !want_hidden && !want_selftest,
+                           "Ace Combat 5 - Wrong Disc", msg);
+        return 1;
+    }
+    ps2_jetfix_attach();
+    ps2_psm_attach();
+    ps2_cockpit_attach();
     ps2_movie_attach();
     ps2_mod_start();
     rn_init();

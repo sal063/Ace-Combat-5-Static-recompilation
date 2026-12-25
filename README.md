@@ -20,7 +20,7 @@ If you downloaded a prebuilt release instead of compiling from source, you do **
 2. Double-click `ac5.exe` to play (or place your `.iso` next to `ac5.exe`, or drag and drop the `.iso` onto `ac5.exe`). If no disc is found nearby, `ac5.exe` opens a file picker to select your `.iso` and remembers it in `ac5_settings.ini`.
 3. Press **F4** (or click both sticks together, or press **Select + Start**, on a controller) at any time to open the settings menu.
 
-`ac5.exe` is completely self-contained on Windows (SDL3, winpthread, compiled shaders, and `ps2_image.bin` are built into the executable). Allow ~20 seconds on the initial black screen while the game boots.
+A release contains no game files: `ac5.exe` reads the game's executable, `SLUS_208.51`, from your disc image each time it starts. Allow ~20 seconds on the initial black screen while the game boots.
 
 ## Quick setup (building from source)
 
@@ -117,7 +117,7 @@ cmake -S . -B build/gcc -G Ninja -DCMAKE_BUILD_TYPE=Release `
 cmake --build build/gcc
 ```
 
-The shaders are compiled into `build/gcc/shaders/` and also embedded directly into `ac5.exe` and `gsreplay.exe` alongside `ps2_image.bin`, so `ac5.exe` can be moved and double-clicked on its own from any folder (external `shaders/` or `--data` overrides still work when present).
+The shaders are compiled into `build/gcc/shaders/` and also embedded directly into `ac5.exe` and `gsreplay.exe` alongside `ps2_image.bin`, so `ac5.exe` can be moved and double-clicked on its own from any folder (external `shaders/` or `--data` overrides still work when present). That makes it a build for yourself. To give a build to anyone else, configure with `-DPS2_EMBED_IMAGE=OFF`: it leaves `ps2_image.bin` out, and the program reads it from the player's own disc instead.
 
 Give it some time. Every generated file is basically one gigantic function and GCC takes its time with them. It takes me 3 to 5 minutes on a 12-thread CPU. There shouldn't be any warnings.
 
