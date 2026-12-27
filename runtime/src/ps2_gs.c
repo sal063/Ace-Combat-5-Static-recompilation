@@ -1112,7 +1112,6 @@ static void gs_dirty_rect(u32 dbp, u32 dbw, u32 dpsm, u32 x, u32 y,
     gs_geom g;
     blk_span sp = { GS_BLOCKS, 0u };
     u32 ppr, first, last, lo, hi;
-    int whole_page;
     if (!w || !h) return;
     blk_walk(dbp, dbw, dpsm, x, y, w, h, blk_mark, &sp);
     gs_psm_geom(dpsm, &g);
@@ -1123,17 +1122,11 @@ static void gs_dirty_rect(u32 dbp, u32 dbw, u32 dpsm, u32 x, u32 y,
     last  = gs_page_span(&g, dbw, x + w - 1u, y + h - 1u) - 1u;
     if (last < first) last = first;
     gs_fill_note(dbp, dbw, dpsm, w, h);
-    whole_page = ((dbp & (GS_PAGE_BYTES - 1u)) == 0u) && x == 0u && y == 0u
-              && w >= g.pw && h >= g.ph;
-    if (whole_page) {
-        gs_dirty_owner = dbp | 1u;
-        gs_dirty_owner_bw = (u16)dbw;
-        gs_dirty_owner_psm = (u8)dpsm;
-    } else {
-        gs_dirty_owner = 0u;
-        gs_dirty_owner_bw = 0u;
-        gs_dirty_owner_psm = 0u;
-    }
+    /* Every upload claims its pages, partial ones too.  A buffer updating part
+     * of itself must go on reading live memory, not an older backup. */
+    gs_dirty_owner = dbp | 1u;
+    gs_dirty_owner_bw = (u16)dbw;
+    gs_dirty_owner_psm = (u8)dpsm;
     if (sp.lo <= sp.hi && sp.hi < GS_BLOCKS) {
         lo = sp.lo * 256u;
         hi = (sp.hi + 1u) * 256u;
