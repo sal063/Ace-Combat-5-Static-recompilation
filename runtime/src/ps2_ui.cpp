@@ -1165,6 +1165,37 @@ void stick_view(int s, float size) {
     ImGui::Text("X %3u  Y %3u", (unsigned)bx, (unsigned)by);
 }
 
+/* L1/L2 on the left and R1/R2 on the right, each named with what is bound to it:
+ * the Modern layout swaps them, so a physical trigger may be L1 rather than L2. */
+void trigger_view() {
+    static const int ACTS[2][2] = { { PS2_ACT_L1, PS2_ACT_R1 }, { PS2_ACT_L2, PS2_ACT_R2 } };
+    int is_gp = ps2_video_controller_is_gamepad();
+    if (!ImGui::BeginTable("triggers", 2, ImGuiTableFlags_SizingStretchSame))
+        return;
+    for (int row = 0; row < 2; row++) {
+        for (int side = 0; side < 2; side++) {
+            int act = ACTS[row][side];
+            int a = ps2_cfg.pad[act][0], b = ps2_cfg.pad[act][1];
+            float v = ps2_video_pad_action(act);
+            unsigned char pressure;
+            int held = ps2_pad_trigger(ps2_cfg.button_deadzone, v, &pressure);
+            char overlay[48];
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();   /* keeps both columns level */
+            /* two calls: ps2_padbind_name_ex may reuse its buffer */
+            ImGui::Text("%s: %s", ps2_action_name(act), a ? ps2_padbind_name_ex(a, is_gp) : "not assigned");
+            if (b) {
+                ImGui::SameLine(0.0f, 0.0f);
+                ImGui::Text(" or %s", ps2_padbind_name_ex(b, is_gp));
+            }
+            snprintf(overlay, sizeof overlay, "%.0f%%  %s, pressure %u",
+                     (double)(v * 100.0f), held ? "held" : "released", (unsigned)pressure);
+            ImGui::ProgressBar(v, ImVec2(-FLT_MIN, 0.0f), overlay);
+        }
+    }
+    ImGui::EndTable();
+}
+
 void tab_analog() {
     ImGui::TextWrapped("Controller sticks only. The game's own dead zone, half of each stick axis, "
                        "is narrowed to a small centre, so the whole axis steers.");
@@ -1216,16 +1247,8 @@ void tab_analog() {
     }
 
     if (ps2_video_controller_id()) {
-        ImGui::SeparatorText("Triggers");
-        for (int t = 0; t < 2; t++) {
-            float v = ps2_video_pad_action(t ? PS2_ACT_R2 : PS2_ACT_L2);
-            unsigned char pressure;
-            int held = ps2_pad_trigger(ps2_cfg.button_deadzone, v, &pressure);
-            char overlay[48];
-            snprintf(overlay, sizeof overlay, "%s raw %.0f%%  %s, pressure %u", t ? "R2" : "L2",
-                     (double)(v * 100.0f), held ? "held" : "released", (unsigned)pressure);
-            ImGui::ProgressBar(v, ImVec2(-FLT_MIN, 0.0f), overlay);
-        }
+        ImGui::SeparatorText("Shoulder buttons and triggers");
+        trigger_view();
     }
 }
 
