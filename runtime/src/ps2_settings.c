@@ -995,12 +995,6 @@ static unsigned char stick_byte(float f) {
     return (unsigned char)clampf(b + 0.5f, 0.0f, 255.0f);
 }
 
-/* A moved axis starts just past the game's own dead zone, so the game responds from the centre. */
-float ps2_pad_past_deadzone(float f) {
-    if (stick_byte(f) == 127) return f;
-    return copysignf(PS2_PAD_GAME_DEADZONE + (1.0f - PS2_PAD_GAME_DEADZONE) * fabsf(f), f);
-}
-
 void ps2_pad_stick(float deadzone, float axis_scale, int diagonal, int invert, const float pad[4],
                    const float other[4], unsigned char *x, unsigned char *y) {
     float fx = pad[3] - pad[2], fy = pad[1] - pad[0], r = sqrtf(fx * fx + fy * fy);
@@ -1013,11 +1007,11 @@ void ps2_pad_stick(float deadzone, float axis_scale, int diagonal, int invert, c
         fx = fx / m * mag;
         fy = fy / m * mag;
     }
-    fx = ps2_pad_past_deadzone(clampf(invert & 1 ? -fx : fx, -1.0f, 1.0f));
-    fy = ps2_pad_past_deadzone(clampf(invert & 2 ? -fy : fy, -1.0f, 1.0f));
+    fx = clampf(invert & 1 ? -fx : fx, -1.0f, 1.0f);
+    fy = clampf(invert & 2 ? -fy : fy, -1.0f, 1.0f);
     if (other) {
-        float ox = ps2_pad_past_deadzone(other[3] - other[2]);
-        float oy = ps2_pad_past_deadzone(other[1] - other[0]);
+        float ox = other[3] - other[2];
+        float oy = other[1] - other[0];
         if (fabsf(ox) > fabsf(fx)) fx = ox;
         if (fabsf(oy) > fabsf(fy)) fy = oy;
     }

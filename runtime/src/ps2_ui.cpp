@@ -1161,20 +1161,18 @@ void stick_view(int s, float size) {
     dl->AddLine(ctr - ImVec2(r, 0.0f), ctr + ImVec2(r, 0.0f), IM_COL32(60, 72, 66, 255));
     dl->AddLine(ctr - ImVec2(0.0f, r), ctr + ImVec2(0.0f, r), IM_COL32(60, 72, 66, 255));
     dl->AddRect(ctr - ImVec2(r, r), ctr + ImVec2(r, r), IM_COL32(130, 150, 140, 255), 0.0f, 0, 1.5f);
-    ImVec2 gdz(r * PS2_PAD_GAME_DEADZONE, r * PS2_PAD_GAME_DEADZONE);
-    dl->AddRect(ctr - gdz, ctr + gdz, IM_COL32(90, 150, 230, 200), 0.0f, 0, 1.5f);
     dl->AddCircleFilled(ctr + ImVec2(ox * r, oy * r), 5.5f, IM_COL32(100, 235, 130, 255));
     ImGui::Text("X %3u  Y %3u", (unsigned)bx, (unsigned)by);
 }
 
 void tab_analog() {
-    ImGui::TextWrapped("Controller sticks only. The game ignores the first half of each stick axis, "
-                       "so a moved axis starts past it.");
+    ImGui::TextWrapped("Controller sticks only. The game's own dead zone, half of each stick axis, "
+                       "is narrowed to a small centre, so the whole axis steers.");
     env_note("PS2_PAD_DEADZONE", "overrides the analog dead zone");
     if (!ps2_video_controller_id())
         ImGui::TextDisabled("Connect a controller or flight stick to see the live preview.");
     else
-        ImGui::TextDisabled("Green: what the game receives. Blue: the game's dead zone.");
+        ImGui::TextDisabled("Green: what the game receives.");
 
     static const char *const INVERT[] = {
         "Not inverted", "Invert left/right", "Invert up/down", "Invert left/right + up/down",

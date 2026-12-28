@@ -1,6 +1,7 @@
 #include "ps2_runtime.h"
 #include "ps2_hle.h"
 #include "ps2_modapi.h"
+#include "ps2_settings.h"
 #include <pthread.h>
 
 u64 ps2_kernel_vblank_count(void);
@@ -320,6 +321,19 @@ static int port_of(int socket) {
     return 0;
 }
 
+/* The game reads each stick byte within its table's width of 128 as centre
+ * (game_pad + 0x100, one byte per axis, set to 64 when the pad starts).  The
+ * table is narrowed to PS2_PAD_GAME_CENTRE, so the whole axis is used. */
+static void pad_narrow_centre(ps2_ctx *ctx, u32 buf) {
+    u32 base = ps2_r32(ctx->r[28].uw[0] - 0x28C0u), obj = buf - 628u;
+    if (!base || obj < base || (obj - base) % 0x280u || obj - base >= 2 * 0x280u) return;
+    for (u32 i = 0; i < 4; i++)
+        if (ps2_r8(base + 0x100u + i) == 64) {
+            ps2_w8(base + 0x100u + i, PS2_PAD_GAME_CENTRE);
+            if (i == 3) ps2_log("pad: game stick centre narrowed from 64 to %d", PS2_PAD_GAME_CENTRE);
+        }
+}
+
 void hle_scePad2Read(ps2_ctx *ctx) {
     const ps2_pad_state *st = state_for((int)ps2_arg(ctx, 0));
     u32 buf = ps2_arg(ctx, 1);
@@ -369,7 +383,10 @@ void hle_scePad2Read(ps2_ctx *ctx) {
     d[15] = (buttons >> PAD_R1) & 1 ? ((st->buttons >> PAD_R1) & 1 ? st->r1 : 255) : 0;
     d[16] = (buttons >> PAD_L2) & 1 ? ((st->buttons >> PAD_L2) & 1 ? st->l2 : 255) : 0;
     d[17] = (buttons >> PAD_R2) & 1 ? ((st->buttons >> PAD_R2) & 1 ? st->r2 : 255) : 0;
-    if (buf) ps2_put_mem(buf, d, sizeof(d));
+    if (buf) {
+        ps2_put_mem(buf, d, sizeof(d));
+        pad_narrow_centre(ctx, buf);
+    }
     if (buf && PS2_ENV("PS2_TRACE_PAD")) {
         u32 obj = buf - 628u;
         static u32 last_held = 0xFFFFFFFFu;

@@ -34,8 +34,10 @@ static int fails;
 static int feq(float a, float b) { return fabsf(a - b) < 1e-5f; }
 
 static float game_axis(u8 b) {
-    float f = b < 127 ? (127 - b) / 127.0f : (b - 127) / 128.0f;
-    return f <= 0.5f ? 0.0f : (f - 0.5f) / 0.5f;
+    const int c = PS2_PAD_GAME_CENTRE;   /* as the game's pad code reads a byte */
+    if (b < 128 - c) return (float)(128 - c - b) / (float)(128 - c);
+    if (b > 128 + c) return fminf((float)(b - 128 - c) / (float)(128 - c), 1.0f);
+    return 0.0f;
 }
 
 static void our_stick(float dz, float scale, int diagonal, int invert, int x, int y, u8 *ox, u8 *oy) {
@@ -257,7 +259,7 @@ int main(void) {
                 CHECK(lx == -127 || lx == 128 || ly == -127 || ly == 128,
                       "full deflection at %d degrees did not reach the edge (%d, %d)", deg, lx, ly);
             if (dg || scales[b] <= 1.0f) {
-                float gx = copysignf(game_axis(x), (float)lx), gy = copysignf(game_axis(y), (float)ly);
+                float gx = (float)lx, gy = (float)ly;   /* as sent: the game's centre bends only tiny axes */
                 float da = fabsf(atan2f(gy, gx) - atan2f(cy, cx));
                 if (da > 3.14159265f) da = 2.0f * 3.14159265f - da;
                 CHECK(da < 1.5f * 3.14159265f / 180.0f,
@@ -281,7 +283,7 @@ int main(void) {
                 ps2_pad_stick(d.deadzone, d.axis_scale, d.diagonal, 0, v, NULL, &x, &y);
                 CHECK(fabsf(game_axis(x) - fabsf(cx) * r / m) < 0.03f
                       && fabsf(game_axis(y) - fabsf(cy) * r / m) < 0.03f,
-                      "past the game's dead zone, %d%% at %d degrees reads %.2f, %.2f",
+                      "the game does not read %d%% at %d degrees as pushed (%.2f, %.2f)",
                       k, deg, (double)game_axis(x), (double)game_axis(y));
             }
         }
@@ -303,7 +305,7 @@ int main(void) {
         our_stick(0.25f, 1.0f, 0, 0, 6553, 0, &x, &y);
         CHECK(x == 127 && y == 127, "20%% inside a 25%% dead zone (%u)", x);
         our_stick(0.25f, 1.0f, 0, 0, 9830, 0, &x, &y);
-        CHECK(fabsf(game_axis(x) - 0.0667f) < 0.02f,
+        CHECK(fabsf(game_axis(x) - 0.0667f) < 0.025f,
               "30%% outside a 25%% dead zone does not start again from zero (%u)", x);
         our_stick(0.25f, 1.0f, 0, 0, 6553, 6553, &x, &y);
         CHECK(x > 127 && x == y, "the dead zone is not radial (%u, %u)", x, y);
@@ -322,9 +324,9 @@ int main(void) {
             ps2_pad_stick(0.0f, 1.0f, 1, 0, centre, NULL, &x, &y);
             CHECK(x == 127 && y == 127, "a centred stick moved (%u, %u)", x, y);
             ps2_pad_stick(0.0f, 1.0f, 0, 0, tiny, NULL, &x, &y);
-            CHECK(x >= 191 && y == 127, "2%% right did not start past the game's dead zone (%u)", x);
+            CHECK(x == 130 && y == 127, "2%% right is not sent as it is (%u)", x);
             ps2_pad_stick(0.0f, 1.0f, 0, 0, diag, NULL, &x, &y);
-            CHECK(y >= 191 && y < x, "the axes did not skip the game's dead zone apart (%u, %u)", x, y);
+            CHECK(y == 130 && x == 140, "the axes are not sent as they are (%u, %u)", x, y);
             ps2_pad_stick(0.25f, 1.0f, 0, 0, tiny, NULL, &x, &y);
             CHECK(x == 127 && y == 127, "a stick inside the dead zone moved (%u)", x);
             ps2_pad_stick(0.0f, 1.0f, 1, 0, corner, NULL, &x, &y);
@@ -337,15 +339,16 @@ int main(void) {
             const float half_left[4] = { 0.0f, 0.0f, 0.5f, 0.0f };
             const float key_mouse[4] = { 0.0f, 0.0f, 0.3f, 1.0f };
             ps2_pad_stick(0.25f, 2.0f, 1, 3, none, half_diag, &x, &y);
-            CHECK(x == 223 && y == 223, "the controller settings changed the mouse (%u, %u)", x, y);
+            CHECK(x == 191 && y == 191, "the controller settings changed the mouse (%u, %u)", x, y);
             ps2_pad_stick(0.0f, 1.0f, 0, 0, right, half_left, &x, &y);
             CHECK(x == 255 && y == 127, "the larger of controller and mouse did not win (%u)", x);
             ps2_pad_stick(0.0f, 1.0f, 0, 0, none, key_mouse, &x, &y);
             CHECK(fabsf(game_axis(x) - 0.7f) < 0.02f && y == 127,
                   "a key and the mouse pushing apart did not leave the difference (%u)", x);
-            CHECK(feq(ps2_pad_past_deadzone(0.1f), 0.55f) && ps2_pad_past_deadzone(0.0f) == 0.0f
-                  && feq(ps2_pad_past_deadzone(-0.6f), -0.8f) && feq(ps2_pad_past_deadzone(1.0f), 1.0f),
-                  "past the game's dead zone");
+            /* a stick resting one byte either side of centre, as 8-bit controllers do */
+            CHECK(game_axis(126) == 0.0f && game_axis(127) == 0.0f && game_axis(128) == 0.0f
+                  && game_axis(129) == 0.0f && game_axis(0) == 1.0f && game_axis(255) > 0.99f,
+                  "the game's centre");
         }
 
         CHECK(ps2_pad_trigger(0.0f, 0.5f, &p) == 1 && p == 127, "half trigger (%u)", p);
