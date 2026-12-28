@@ -167,13 +167,57 @@ int main(void) {
         const int l1 = ps2_cfg.pad[PS2_ACT_L1][0], l2 = ps2_cfg.pad[PS2_ACT_L2][0];
         CHECK(ps2_cfg.pad_layout == PS2_LAYOUT_CLASSIC, "default layout is not Classic");
         ps2_settings_set_pad_layout(&ps2_cfg, PS2_LAYOUT_MODERN);
-        CHECK(ps2_cfg.pad[PS2_ACT_L1][0] == l2 && ps2_cfg.pad[PS2_ACT_L2][0] == l1, "Modern did not swap L1/L2");
+        CHECK(ps2_cfg.pad[PS2_ACT_L1][0] == l2 && ps2_cfg.pad[PS2_ACT_L2][0] == l1, "Modern did not set L2 on L1");
         ps2_settings_save();
         ps2_settings_load();
         CHECK(ps2_cfg.pad_layout == PS2_LAYOUT_MODERN && ps2_cfg.pad[PS2_ACT_L1][0] == l2,
               "Modern layout did not survive a reload");
         ps2_settings_set_pad_layout(&ps2_cfg, PS2_LAYOUT_CLASSIC);
-        CHECK(ps2_cfg.pad[PS2_ACT_L1][0] == l1, "Classic did not swap back");
+        CHECK(ps2_cfg.pad[PS2_ACT_L1][0] == l1, "Classic did not put L1 back");
+
+        /* A remapped row is Custom, and picking a preset does not lose it. */
+        const int y = PS2_PADBIND_BUTTON(3);
+        ps2_cfg.pad[PS2_ACT_L1][0] = y;
+        ps2_cfg.pad_layout = PS2_LAYOUT_CUSTOM;
+        ps2_settings_set_pad_layout(&ps2_cfg, PS2_LAYOUT_MODERN);
+        CHECK(ps2_cfg.pad[PS2_ACT_L1][0] == l2, "Modern did not replace the custom row");
+        ps2_settings_save();
+        ps2_settings_load();
+        CHECK(ps2_cfg.pad_layout == PS2_LAYOUT_MODERN, "Modern was not kept beside a Custom set");
+        ps2_settings_set_pad_layout(&ps2_cfg, PS2_LAYOUT_CUSTOM);
+        CHECK(ps2_cfg.pad[PS2_ACT_L1][0] == y, "the Custom set did not come back");
+
+        /* A change made under Classic joins the Custom set and replaces nothing. */
+        const int b = PS2_PADBIND_BUTTON(1);
+        ps2_settings_set_pad_layout(&ps2_cfg, PS2_LAYOUT_CLASSIC);
+        ps2_settings_edit_pad(&ps2_cfg);
+        ps2_cfg.pad[PS2_ACT_CROSS][1] = b;
+        CHECK(ps2_cfg.pad[PS2_ACT_L1][0] == y && ps2_cfg.pad[PS2_ACT_CROSS][1] == b,
+              "an edit under Classic replaced the Custom set");
+
+        /* Resetting a preset's rows leaves the Custom set alone. */
+        ps2_settings_set_pad_layout(&ps2_cfg, PS2_LAYOUT_MODERN);
+        ps2_settings_reset_pad(&ps2_cfg);
+        ps2_settings_set_pad_layout(&ps2_cfg, PS2_LAYOUT_CUSTOM);
+        CHECK(ps2_cfg.pad[PS2_ACT_L1][0] == y, "reset to defaults overwrote the Custom set");
+
+        /* Copying a preset to Custom replaces the set, then edits build on it. */
+        ps2_settings_set_pad_layout(&ps2_cfg, PS2_LAYOUT_MODERN);
+        ps2_settings_copy_to_custom_pad(&ps2_cfg);
+        CHECK(ps2_cfg.pad_layout == PS2_LAYOUT_CUSTOM && ps2_cfg.pad[PS2_ACT_L1][0] == l2,
+              "Set Custom to this layout did not copy Modern");
+        ps2_settings_set_pad_layout(&ps2_cfg, PS2_LAYOUT_CLASSIC);
+        ps2_settings_set_pad_layout(&ps2_cfg, PS2_LAYOUT_CUSTOM);
+        CHECK(ps2_cfg.pad[PS2_ACT_L1][0] == l2, "the copied set did not come back");
+        ps2_cfg.pad[PS2_ACT_L1][0] = y;
+
+        /* An old file that says Classic over remapped rows loads as Custom. */
+        ps2_cfg.pad_layout = PS2_LAYOUT_CLASSIC;
+        ps2_settings_save();
+        ps2_settings_load();
+        CHECK(ps2_cfg.pad_layout == PS2_LAYOUT_CUSTOM && ps2_cfg.pad[PS2_ACT_L1][0] == y,
+              "remapped rows did not load as Custom");
+        ps2_settings_defaults(&ps2_cfg);
         ps2_settings_save();
     }
 

@@ -136,6 +136,8 @@ void bind_key(int act, int slot, int sc) {
 }
 
 void bind_pad(int act, int slot, int code) {
+    if (ps2_cfg.pad[act][slot] == code) return;
+    ps2_settings_edit_pad(&ps2_cfg);
     if (code > 0)
         for (int a = 0; a < PS2_ACT_COUNT; a++)
             for (int k = 0; k < PS2_BIND_SLOTS; k++)
@@ -677,14 +679,16 @@ void ao_controls() {
 }
 
 void layout_control() {
-    static const char *const LAYOUTS[] = { "Classic (PS2)", "Modern" };
+    static const char *const LAYOUTS[] = { "Classic (PS2)", "Modern", "Custom" };
     int layout = ps2_cfg.pad_layout;
-    if (ImGui::Combo("Controller layout", &layout, LAYOUTS, 2)) {
+    if (ImGui::Combo("Controller layout", &layout, LAYOUTS, 3)) {
         ps2_settings_set_pad_layout(&ps2_cfg, layout);
         changed(0);
     }
-    help("Classic: keeps the PS2 layout.\n"
-         "Modern: swaps L1 with L2, R1 with R2, and Square with Select.\n"
+    help("Picking a layout sets the buttons in the Controller tab.\n"
+         "Classic: the PS2 layout.\n"
+         "Modern: L1 and L2, R1 and R2, and Square and Select trade places.\n"
+         "Custom: your own buttons. Changing any button selects it. It is kept until you press Set Custom to this layout, in the Controller tab.\n"
          "The game's own button prompts keep the PS2 names.");
 }
 
@@ -869,9 +873,14 @@ void tab_quick() {
     if (ImGui::Button("Reset all settings to defaults")) ImGui::OpenPopup("Reset all settings?");
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     if (ImGui::BeginPopupModal("Reset all settings?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextUnformatted("Graphics, display, bindings and dead zones all return to their defaults.");
+        ImGui::TextUnformatted("Graphics, display, bindings and dead zones all return to their defaults.\n"
+                               "A saved Custom controller layout is kept.");
         if (ImGui::Button("Reset", ImVec2(ImGui::GetFontSize() * 7.0f, 0.0f))) {
+            int custom[PS2_ACT_COUNT][PS2_BIND_SLOTS];
+            memcpy(custom, ps2_cfg.pad_layout == PS2_LAYOUT_CUSTOM ? ps2_cfg.pad : ps2_cfg.pad_custom,
+                   sizeof custom);
             ps2_settings_defaults(&ps2_cfg);
+            memcpy(ps2_cfg.pad_custom, custom, sizeof custom);
             changed(PS2_CFG_SWAPCHAIN | PS2_CFG_WINDOW | PS2_CFG_SAMPLER | PS2_CFG_FPS);
             ImGui::CloseCurrentPopup();
         }
@@ -1130,12 +1139,16 @@ void tab_controller() {
                        "direction you want. Esc cancels; Backspace or a right-click clears it.");
     layout_control();
     if (ImGui::Button("Reset controller to defaults")) {
-        /* the defaults of the layout picked above */
-        int layout = ps2_cfg.pad_layout;
-        ps2_settings_default_bindings(&ps2_cfg, 0, 1);
-        ps2_cfg.pad_layout = PS2_LAYOUT_CLASSIC;
-        ps2_settings_set_pad_layout(&ps2_cfg, layout);
+        /* the rows of the layout picked above; from Custom, Classic's */
+        ps2_settings_reset_pad(&ps2_cfg);
         changed(0);
+    }
+    if (ps2_cfg.pad_layout != PS2_LAYOUT_CUSTOM) {
+        ImGui::SameLine();
+        if (ImGui::Button("Set Custom to this layout")) {
+            ps2_settings_copy_to_custom_pad(&ps2_cfg);
+            changed(0);
+        }
     }
     binding_table(true);
 }
