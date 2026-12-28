@@ -174,15 +174,18 @@ static void layout_rows(ps2_settings *s, int layout) {
 }
 
 int ps2_settings_has_custom_pad(const ps2_settings *s) {
-    static const int none[PS2_ACT_COUNT][PS2_BIND_SLOTS];
-    return s->pad_layout == PS2_LAYOUT_CUSTOM || memcmp(s->pad_custom, none, sizeof none) != 0;
+    return s->pad_layout == PS2_LAYOUT_CUSTOM || s->pad_custom_saved;
+}
+
+static void keep_custom_pad(ps2_settings *s) {
+    memcpy(s->pad_custom, s->pad, sizeof s->pad);
+    s->pad_custom_saved = 1;
 }
 
 void ps2_settings_set_pad_layout(ps2_settings *s, int layout) {
     layout = clampi(layout, PS2_LAYOUT_CLASSIC, PS2_LAYOUT_CUSTOM);
     if (s->pad_layout == layout) return;
-    if (s->pad_layout == PS2_LAYOUT_CUSTOM)
-        memcpy(s->pad_custom, s->pad, sizeof s->pad);
+    if (s->pad_layout == PS2_LAYOUT_CUSTOM) keep_custom_pad(s);
     if (layout != PS2_LAYOUT_CUSTOM) {
         layout_rows(s, layout);
     } else if (ps2_settings_has_custom_pad(s)) {
@@ -191,22 +194,36 @@ void ps2_settings_set_pad_layout(ps2_settings *s, int layout) {
     s->pad_layout = layout;
 }
 
-/* A change made while Classic or Modern is on goes into the saved Custom set,
- * so that set is only replaced on request (copy_to_custom_pad). */
-void ps2_settings_edit_pad(ps2_settings *s) {
-    ps2_settings_set_pad_layout(s, PS2_LAYOUT_CUSTOM);
+/* Once a Custom set exists, Classic's and Modern's rows cannot be edited: an
+ * edit would have to replace that set, or swap it onto the screen. */
+int ps2_settings_pad_locked(const ps2_settings *s) {
+    return s->pad_layout != PS2_LAYOUT_CUSTOM && ps2_settings_has_custom_pad(s);
+}
+
+/* A remap changes the row edited, takes the button off any other row, and
+ * changes nothing else. */
+int ps2_settings_bind_pad(ps2_settings *s, int act, int slot, int code) {
+    if (ps2_settings_pad_locked(s)) return 0;
+    if (s->pad[act][slot] == code) return 1;
+    if (code > 0)
+        for (int a = 0; a < PS2_ACT_COUNT; a++)
+            for (int k = 0; k < PS2_BIND_SLOTS; k++)
+                if (s->pad[a][k] == code) s->pad[a][k] = 0;
+    s->pad[act][slot] = code;
+    s->pad_layout = PS2_LAYOUT_CUSTOM;
+    return 1;
 }
 
 void ps2_settings_reset_pad(ps2_settings *s) {
     if (s->pad_layout == PS2_LAYOUT_CUSTOM) {
-        memcpy(s->pad_custom, s->pad, sizeof s->pad);
+        keep_custom_pad(s);
         s->pad_layout = PS2_LAYOUT_CLASSIC;
     }
     layout_rows(s, s->pad_layout);
 }
 
 void ps2_settings_copy_to_custom_pad(ps2_settings *s) {
-    memcpy(s->pad_custom, s->pad, sizeof s->pad);
+    keep_custom_pad(s);
     s->pad_layout = PS2_LAYOUT_CUSTOM;
 }
 
@@ -348,6 +365,15 @@ void ps2_settings_defaults(ps2_settings *s) {
     s->axis_scale = 1.0f;
     s->button_deadzone = 0.0f;
     s->diagonal = 1;
+}
+
+void ps2_settings_reset_all(ps2_settings *s) {
+    int custom[PS2_ACT_COUNT][PS2_BIND_SLOTS];
+    const int saved = ps2_settings_has_custom_pad(s);
+    memcpy(custom, s->pad_layout == PS2_LAYOUT_CUSTOM ? s->pad : s->pad_custom, sizeof custom);
+    ps2_settings_defaults(s);
+    memcpy(s->pad_custom, custom, sizeof custom);
+    s->pad_custom_saved = saved;
 }
 
 /* The game as the PS2 showed and played it: everything this port adds to the
@@ -822,6 +848,7 @@ void ps2_settings_load(void) {
             if (!slot || sscanf(val, "%d %d", &a, &b) < 1) continue;
             slot[0] = a;
             slot[1] = b;
+            if (!strcmp(section, "controller_custom")) ps2_cfg.pad_custom_saved = 1;
             continue;
         }
         if (!strcmp(section, "analog")) {
@@ -893,8 +920,7 @@ void ps2_settings_save(void) {
                 ps2_cfg.pad[a][1], ps2_padbind_name(ps2_cfg.pad[a][0]),
                 ps2_padbind_name(ps2_cfg.pad[a][1]));
     {
-        static const int none[PS2_ACT_COUNT][PS2_BIND_SLOTS];
-        if (memcmp(ps2_cfg.pad_custom, none, sizeof none)) {
+        if (ps2_cfg.pad_custom_saved) {
             fprintf(f, "\n[controller_custom]\n; your Custom layout, kept while Classic or Modern is on\n");
             for (int a = 0; a < PS2_ACT_COUNT; a++)
                 fprintf(f, "%-26s = %3d %3d\n", act_keys[a], ps2_cfg.pad_custom[a][0],

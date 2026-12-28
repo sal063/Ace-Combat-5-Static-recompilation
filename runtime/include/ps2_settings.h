@@ -116,6 +116,7 @@ typedef struct ps2_settings {
     int   key[PS2_ACT_COUNT][PS2_BIND_SLOTS];
     int   pad[PS2_ACT_COUNT][PS2_BIND_SLOTS];
     int   pad_custom[PS2_ACT_COUNT][PS2_BIND_SLOTS];   /* kept while another layout is on */
+    int   pad_custom_saved;   /* a Custom set exists, even one with every row cleared */
     float deadzone;
     float axis_scale;
     float button_deadzone;
@@ -167,7 +168,9 @@ void ps2_settings_apply_preset(ps2_settings *s, int preset);
 /* Swaps L1/L2, R1/R2, and Square/Select on the pad. Does nothing when
  * s->pad_layout is that layout already. */
 void ps2_settings_set_pad_layout(ps2_settings *s, int layout);
-void ps2_settings_edit_pad(ps2_settings *s);       /* before a row is changed by hand */
+int  ps2_settings_pad_locked(const ps2_settings *s);   /* preset shown beside a Custom set */
+int  ps2_settings_bind_pad(ps2_settings *s, int act, int slot, int code);  /* 0: locked */
+void ps2_settings_reset_all(ps2_settings *s);      /* defaults; keeps the Custom set */
 void ps2_settings_reset_pad(ps2_settings *s);      /* the shown preset's rows again */
 int  ps2_settings_has_custom_pad(const ps2_settings *s);
 void ps2_settings_copy_to_custom_pad(ps2_settings *s);   /* Custom = the rows shown */

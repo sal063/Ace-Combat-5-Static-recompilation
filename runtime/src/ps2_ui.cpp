@@ -137,13 +137,7 @@ void bind_key(int act, int slot, int sc) {
 
 void bind_pad(int act, int slot, int code) {
     if (ps2_cfg.pad[act][slot] == code) return;
-    ps2_settings_edit_pad(&ps2_cfg);
-    if (code > 0)
-        for (int a = 0; a < PS2_ACT_COUNT; a++)
-            for (int k = 0; k < PS2_BIND_SLOTS; k++)
-                if (ps2_cfg.pad[a][k] == code) ps2_cfg.pad[a][k] = 0;
-    ps2_cfg.pad[act][slot] = code;
-    changed(0);
+    if (ps2_settings_bind_pad(&ps2_cfg, act, slot, code)) changed(0);
 }
 
 void bind(int kind, int act, int slot, int code) {
@@ -688,7 +682,7 @@ void layout_control() {
     help("Picking a layout sets the buttons in the Controller tab.\n"
          "Classic: the PS2 layout.\n"
          "Modern: L1 and L2, R1 and R2, and Square and Select trade places.\n"
-         "Custom: your own buttons. Changing any button selects it. It is kept until you press Set Custom to this layout, in the Controller tab.\n"
+         "Custom: your own buttons. Changing any button selects it. Once saved, buttons are changed only under Custom.\n"
          "The game's own button prompts keep the PS2 names.");
 }
 
@@ -876,11 +870,7 @@ void tab_quick() {
         ImGui::TextUnformatted("Graphics, display, bindings and dead zones all return to their defaults.\n"
                                "A saved Custom controller layout is kept.");
         if (ImGui::Button("Reset", ImVec2(ImGui::GetFontSize() * 7.0f, 0.0f))) {
-            int custom[PS2_ACT_COUNT][PS2_BIND_SLOTS];
-            memcpy(custom, ps2_cfg.pad_layout == PS2_LAYOUT_CUSTOM ? ps2_cfg.pad : ps2_cfg.pad_custom,
-                   sizeof custom);
-            ps2_settings_defaults(&ps2_cfg);
-            memcpy(ps2_cfg.pad_custom, custom, sizeof custom);
+            ps2_settings_reset_all(&ps2_cfg);
             changed(PS2_CFG_SWAPCHAIN | PS2_CFG_WINDOW | PS2_CFG_SAMPLER | PS2_CFG_FPS);
             ImGui::CloseCurrentPopup();
         }
@@ -1150,7 +1140,12 @@ void tab_controller() {
             changed(0);
         }
     }
+    bool locked = ps2_settings_pad_locked(&ps2_cfg) != 0;
+    if (locked)
+        ImGui::TextColored(WARN, "To change buttons, pick Custom above.");
+    ImGui::BeginDisabled(locked);
     binding_table(true);
+    ImGui::EndDisabled();
 }
 
 void stick_view(int s, float size) {
