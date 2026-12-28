@@ -39,7 +39,7 @@ enum { PS2_ASPECT_STRETCH, PS2_ASPECT_AUTO, PS2_ASPECT_4_3, PS2_ASPECT_16_9,
 enum { PS2_PRESENT_MAILBOX, PS2_PRESENT_FIFO, PS2_PRESENT_IMMEDIATE,
        PS2_PRESENT_FIFO_RELAXED };
 enum { PS2_HUD_STRETCHED, PS2_HUD_CENTERED };
-enum { PS2_LAYOUT_CLASSIC, PS2_LAYOUT_MODERN };
+enum { PS2_LAYOUT_CLASSIC, PS2_LAYOUT_MODERN, PS2_LAYOUT_CUSTOM };
 #define PS2_INTERNAL_RES_MAX 8
 
 typedef struct ps2_settings {
@@ -98,7 +98,7 @@ typedef struct ps2_settings {
     float ui_scale;
     int   block_input_in_menu;
     int   debug_hotkeys; /* 1: F5-F10 diagnostic capture buttons work */
-    int   pad_layout;    /* PS2_LAYOUT_*: which swap the pad bindings carry */
+    int   pad_layout;    /* PS2_LAYOUT_*: which set the pad bindings are */
     int   game_169;      /* 1: keep the game's own screen option on 16:9 */
     int   movie_fill;    /* 1: story cutscenes fill the 16:9 frame */
     int   check_updates; /* ask GitHub at start whether a newer release exists */
@@ -115,6 +115,8 @@ typedef struct ps2_settings {
     int   mouse_invert;      /* 1 (default): mouse towards you raises the nose, as a stick does */
     int   key[PS2_ACT_COUNT][PS2_BIND_SLOTS];
     int   pad[PS2_ACT_COUNT][PS2_BIND_SLOTS];
+    int   pad_custom[PS2_ACT_COUNT][PS2_BIND_SLOTS];   /* kept while another layout is on */
+    int   pad_custom_saved;   /* a Custom set exists, even one with every row cleared */
     float deadzone;
     float axis_scale;
     float button_deadzone;
@@ -166,6 +168,12 @@ void ps2_settings_apply_preset(ps2_settings *s, int preset);
 /* Swaps L1/L2, R1/R2, and Square/Select on the pad. Does nothing when
  * s->pad_layout is that layout already. */
 void ps2_settings_set_pad_layout(ps2_settings *s, int layout);
+int  ps2_settings_pad_locked(const ps2_settings *s);   /* preset shown beside a Custom set */
+int  ps2_settings_bind_pad(ps2_settings *s, int act, int slot, int code);  /* 0: locked */
+void ps2_settings_reset_all(ps2_settings *s);      /* defaults; keeps the Custom set */
+void ps2_settings_reset_pad(ps2_settings *s);      /* the shown preset's rows again */
+int  ps2_settings_has_custom_pad(const ps2_settings *s);
+void ps2_settings_copy_to_custom_pad(ps2_settings *s);   /* Custom = the rows shown */
 int  ps2_settings_preset_matches(const ps2_settings *s);
 /* The renderer says which kind of graphics chip it uses (1 integrated). With
  * graphics_auto on, this applies High on a card with its own memory and
@@ -192,10 +200,11 @@ int ps2_game_is_169(void);
 
 const char *ps2_audio_output_status(void);   /* ps2_audio.c */
 
-#define PS2_PAD_GAME_DEADZONE 0.5f
+/* Stick bytes either side of 128 the game reads as centre.  The game sets 64,
+ * ignoring half of each axis; this keeps only enough to hide a resting stick. */
+#define PS2_PAD_GAME_CENTRE 2
 
 float ps2_pad_axis_value(int raw, int positive);
-float ps2_pad_past_deadzone(float f);
 void  ps2_pad_stick(float deadzone, float axis_scale, int diagonal, int invert, const float pad[4],
                     const float other[4], unsigned char *x, unsigned char *y);
 int   ps2_pad_trigger(float button_deadzone, float value, unsigned char *pressure);

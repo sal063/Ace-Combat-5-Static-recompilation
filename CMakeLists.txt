@@ -249,6 +249,11 @@ if(WIN32)
           "${SDL3_STATIC_LIB}"
           kernel32 user32 gdi32 winmm imm32 ole32 oleaut32
           version uuid advapi32 setupapi shell32 dinput8)
+      # Newer MSYS2 builds of the static SDL3 also need libiconv.
+      if("iconv" IN_LIST SDL3_STATIC_LIBRARIES)
+        find_library(ICONV_STATIC_LIB NAMES libiconv.a HINTS ${SDL3_LIBRARY_DIRS} REQUIRED)
+        list(APPEND PS2_SDL_LIBS "${ICONV_STATIC_LIB}")
+      endif()
     endif()
     if(WINPTHREAD_STATIC_LIB)
       set(PS2_THREAD_LIBS "${WINPTHREAD_STATIC_LIB}")

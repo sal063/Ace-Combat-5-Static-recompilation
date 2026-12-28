@@ -34,14 +34,253 @@ static int fails;
 static int feq(float a, float b) { return fabsf(a - b) < 1e-5f; }
 
 static float game_axis(u8 b) {
-    float f = b < 127 ? (127 - b) / 127.0f : (b - 127) / 128.0f;
-    return f <= 0.5f ? 0.0f : (f - 0.5f) / 0.5f;
+    const int c = PS2_PAD_GAME_CENTRE;   /* as the game's pad code reads a byte */
+    if (b < 128 - c) return (float)(128 - c - b) / (float)(128 - c);
+    if (b > 128 + c) return fminf((float)(b - 128 - c) / (float)(128 - c), 1.0f);
+    return 0.0f;
 }
 
 static void our_stick(float dz, float scale, int diagonal, int invert, int x, int y, u8 *ox, u8 *oy) {
     const float v[4] = { ps2_pad_axis_value(y, 0), ps2_pad_axis_value(y, 1),
                          ps2_pad_axis_value(x, 0), ps2_pad_axis_value(x, 1) };
     ps2_pad_stick(dz, scale, diagonal, invert, v, NULL, ox, oy);
+}
+
+/* Every controller action from every state they can reach. */
+typedef struct {
+    int layout, has;
+    int pad[PS2_ACT_COUNT][PS2_BIND_SLOTS], custom[PS2_ACT_COUNT][PS2_BIND_SLOTS];
+} pad_state;
+
+#define WALK_MAX 40000
+
+enum { PICK_CLASSIC, PICK_MODERN, PICK_CUSTOM, COPY, RESET_PAD, RESET_ALL, CLEAR_ALL, RELOAD, BIND };
+
+static int classic_rows[PS2_ACT_COUNT][PS2_BIND_SLOTS], modern_rows[PS2_ACT_COUNT][PS2_BIND_SLOTS];
+
+static void walk_get(pad_state *o, const ps2_settings *s) {
+    memset(o, 0, sizeof *o);
+    o->layout = s->pad_layout;
+    o->has = ps2_settings_has_custom_pad(s);
+    memcpy(o->pad, s->pad, sizeof o->pad);
+    /* the Custom set: on screen under Custom, put away otherwise */
+    if (o->has)
+        memcpy(o->custom, s->pad_layout == PS2_LAYOUT_CUSTOM ? s->pad : s->pad_custom, sizeof o->custom);
+}
+
+static void walk_put(ps2_settings *s, const pad_state *o) {
+    ps2_settings_defaults(s);
+    s->pad_layout = o->layout;
+    s->pad_custom_saved = o->has;
+    memcpy(s->pad, o->pad, sizeof s->pad);
+    memcpy(s->pad_custom, o->custom, sizeof s->pad_custom);
+}
+
+static void walk_rows(void) {
+    static const int swaps[3][2] = { { PS2_ACT_L1, PS2_ACT_L2 }, { PS2_ACT_R1, PS2_ACT_R2 },
+                                     { PS2_ACT_SQUARE, PS2_ACT_SELECT } };
+    ps2_settings s;
+    ps2_settings_defaults(&s);
+    memcpy(classic_rows, s.pad, sizeof classic_rows);
+    memcpy(modern_rows, s.pad, sizeof modern_rows);
+    for (int i = 0; i < 3; i++) {
+        memcpy(modern_rows[swaps[i][0]], classic_rows[swaps[i][1]], sizeof modern_rows[0]);
+        memcpy(modern_rows[swaps[i][1]], classic_rows[swaps[i][0]], sizeof modern_rows[0]);
+    }
+}
+
+/* Does one action and checks it against the rules.  1 if it kept them. */
+static int walk_step(const pad_state *from, pad_state *to, int op, int act, int slot, int code) {
+    const int custom_on = from->layout == PS2_LAYOUT_CUSTOM;
+    ps2_settings s;
+    int ok = 1;
+    walk_put(&s, from);
+    if (op <= PICK_CUSTOM) ps2_settings_set_pad_layout(&s, op);
+    else if (op == COPY) ps2_settings_copy_to_custom_pad(&s);
+    else if (op == RESET_PAD) ps2_settings_reset_pad(&s);
+    else if (op == RESET_ALL) ps2_settings_reset_all(&s);
+    else if (op == CLEAR_ALL) {
+        for (int a = 0; a < PS2_ACT_COUNT; a++)
+            for (int k = 0; k < PS2_BIND_SLOTS; k++) ps2_settings_bind_pad(&s, a, k, 0);
+    } else if (op == RELOAD) {
+        walk_put(&ps2_cfg, from);
+        ps2_settings_save();
+        ps2_settings_load();
+        s = ps2_cfg;
+    } else ps2_settings_bind_pad(&s, act, slot, code);
+    walk_get(to, &s);
+
+    const int locked = !custom_on && from->has;
+    const int same_custom = to->has == from->has && !memcmp(to->custom, from->custom, sizeof to->custom);
+    if (op == PICK_CLASSIC || op == PICK_MODERN)
+        ok = to->layout == op && same_custom
+             && !memcmp(to->pad, op == PICK_MODERN ? modern_rows : classic_rows, sizeof to->pad);
+    else if (op == PICK_CUSTOM)
+        ok = to->layout == PS2_LAYOUT_CUSTOM
+             && !memcmp(to->pad, from->has ? from->custom : from->pad, sizeof to->pad);
+    else if (op == COPY)
+        ok = to->layout == PS2_LAYOUT_CUSTOM && !memcmp(to->pad, from->pad, sizeof to->pad);
+    else if (op == RESET_PAD)
+        ok = same_custom && !memcmp(to->pad, from->layout == PS2_LAYOUT_MODERN ? modern_rows : classic_rows,
+                                    sizeof to->pad);
+    else if (op == RESET_ALL)
+        ok = same_custom && to->layout == PS2_LAYOUT_CLASSIC
+             && !memcmp(to->pad, classic_rows, sizeof to->pad);
+    else if (op == RELOAD)
+        ok = !memcmp(to, from, sizeof *to);
+    else if (op == CLEAR_ALL) {
+        static const int none[PS2_ACT_COUNT][PS2_BIND_SLOTS];
+        if (locked) ok = !memcmp(to, from, sizeof *to);
+        else ok = !memcmp(to->pad, none, sizeof none);
+    } else if (locked || from->pad[act][slot] == code)
+        ok = !memcmp(to, from, sizeof *to);     /* locked, or nothing to do */
+    else {
+        for (int r = 0; r < PS2_ACT_COUNT; r++)
+            for (int k = 0; k < PS2_BIND_SLOTS; k++) {
+                int want = from->pad[r][k];
+                if (r == act && k == slot) want = code;
+                else if (code && want == code) want = 0;
+                if (to->pad[r][k] != want) ok = 0;
+            }
+        if (to->layout != PS2_LAYOUT_CUSTOM) ok = 0;
+    }
+    /* one button never drives two rows */
+    for (int x = 0; x < PS2_ACT_COUNT * PS2_BIND_SLOTS; x++)
+        for (int y = x + 1; y < PS2_ACT_COUNT * PS2_BIND_SLOTS; y++)
+            if ((&to->pad[0][0])[x] && (&to->pad[0][0])[x] == (&to->pad[0][0])[y]) ok = 0;
+    if (!ok)
+        printf("walk: action %d (row %d slot %d button %d) from layout %d saved %d gave layout %d\n",
+               op, act, slot, code, from->layout, from->has, to->layout);
+    return ok;
+}
+
+static int walk_pad_layouts(void) {
+    static pad_state seen[WALK_MAX];
+    static const int acts[3] = { PS2_ACT_L1, PS2_ACT_L2, PS2_ACT_TRIANGLE };
+    const int codes[3] = { PS2_PADBIND_BUTTON(3), PS2_PADBIND_BUTTON(9), 0 };
+    ps2_settings s;
+    walk_rows();
+    ps2_settings_defaults(&s);
+    const int actions = BIND + 3 * PS2_BIND_SLOTS * 3;
+    int count = 1, steps = 0;
+    walk_get(&seen[0], &s);
+    for (int at = 0; at < count; at++) {
+        for (int op = 0; op < actions; op++) {
+            const pad_state from = seen[at];
+            pad_state to;
+            int act = 0, slot = 0, code = 0;
+            if (op == COPY && from.layout == PS2_LAYOUT_CUSTOM) continue;   /* button not shown */
+            if (op >= BIND) {
+                const int n = op - BIND;
+                act = acts[n / (PS2_BIND_SLOTS * 3)];
+                slot = n / 3 % PS2_BIND_SLOTS;
+                code = codes[n % 3];
+            }
+            if (!walk_step(&from, &to, op > BIND ? BIND : op, act, slot, code)) return 0;
+            steps++;
+            int known = 0;
+            for (int n = 0; n < count && !known; n++) known = !memcmp(&seen[n], &to, sizeof to);
+            if (!known) {
+                if (count == WALK_MAX) { printf("walk: too many states\n"); return 0; }
+                seen[count++] = to;
+            }
+        }
+    }
+    printf("walk: %d controller states, %d actions checked\n", count, steps);
+    return 1;
+}
+
+/* The same rules over every row, both slots, and every kind of button, at random. */
+static int random_pad_actions(int total) {
+    unsigned seed = 12345;
+#define RND(n) ((int)((seed = seed * 1103515245u + 12345u) >> 16) % (n))
+    ps2_settings s;
+    pad_state from, to;
+    walk_rows();
+    ps2_settings_defaults(&s);
+    walk_get(&from, &s);
+    for (int i = 0; i < total; i++) {
+        int op = RND(100);
+        op = op < 45 ? BIND : RND(RELOAD);       /* reloads are dearer: one in 200 */
+        if (i % 200 == 199) op = RELOAD;
+        if (op == COPY && from.layout == PS2_LAYOUT_CUSTOM) op = PICK_MODERN;
+        const int act = RND(PS2_ACT_COUNT), slot = RND(PS2_BIND_SLOTS), kind = RND(4);
+        const int code = kind == 0 ? 0
+                       : kind == 1 ? PS2_PADBIND_BUTTON(RND(21))
+                       : kind == 2 ? PS2_PADBIND_AXISDIR(i % 6, RND(2))
+                                   : PS2_PADBIND_HATDIR(i % 2, RND(4));
+        if (!walk_step(&from, &to, op, act, slot, code)) { printf("random: failed at %d\n", i); return 0; }
+        from = to;
+    }
+#undef RND
+    printf("random: %d actions checked\n", total);
+    return 1;
+}
+
+/* Settings files as older versions, or a hand, might have left them. */
+static void odd_file(const char *text) {
+    FILE *f = fopen(ps2_settings_path(), "w");
+    fputs(text, f);
+    fclose(f);
+    ps2_settings_load();
+}
+
+static int odd_pad_files(void) {
+    int bad = 0;
+#define EXPECT(c, what) do { if (!(c)) { printf("odd file: %s\n", what); bad++; } } while (0)
+    walk_rows();
+    odd_file("");
+    EXPECT(ps2_cfg.pad_layout == PS2_LAYOUT_CLASSIC && !ps2_settings_has_custom_pad(&ps2_cfg)
+           && !memcmp(ps2_cfg.pad, classic_rows, sizeof classic_rows), "empty file");
+
+    /* V3.1's Modern, with and without the layout line */
+    char modern[2000];
+    snprintf(modern, sizeof modern, "[controller]\nl1 = %d 0\nl2 = %d 0\nr1 = %d 0\nr2 = %d 0\n"
+             "square = %d 0\nselect = %d 0\n",
+             modern_rows[PS2_ACT_L1][0], modern_rows[PS2_ACT_L2][0], modern_rows[PS2_ACT_R1][0],
+             modern_rows[PS2_ACT_R2][0], modern_rows[PS2_ACT_SQUARE][0], modern_rows[PS2_ACT_SELECT][0]);
+    odd_file(modern);
+    EXPECT(ps2_cfg.pad_layout == PS2_LAYOUT_MODERN && !ps2_settings_pad_locked(&ps2_cfg)
+           && !memcmp(ps2_cfg.pad, modern_rows, sizeof modern_rows), "V3.1 Modern rows");
+
+    odd_file("[input]\ncontroller_layout = 1\n[controller]\ncross = 4 0\ntriangle = 0 0\n");
+    EXPECT(ps2_cfg.pad_layout == PS2_LAYOUT_CUSTOM && ps2_cfg.pad[PS2_ACT_CROSS][0] == 4
+           && ps2_cfg.pad[PS2_ACT_TRIANGLE][0] == 0, "remapped rows marked Modern");
+
+    odd_file("[input]\ncontroller_layout = 99\n");
+    EXPECT(ps2_cfg.pad_layout == PS2_LAYOUT_CUSTOM
+           && !memcmp(ps2_cfg.pad, classic_rows, sizeof classic_rows), "layout out of range");
+    odd_file("[input]\ncontroller_layout = -5\n");
+    EXPECT(ps2_cfg.pad_layout == PS2_LAYOUT_CLASSIC, "negative layout");
+
+    odd_file("[controller_custom]\ncross = 99999 -7\nnonsense = 1 2\nl1 = x\n");
+    ps2_settings_set_pad_layout(&ps2_cfg, PS2_LAYOUT_CUSTOM);
+    EXPECT(ps2_cfg.pad[PS2_ACT_CROSS][0] == 0 && ps2_cfg.pad[PS2_ACT_CROSS][1] == 0,
+           "out-of-range Custom codes");
+
+    /* an emptied Custom set stays empty through a switch and a restart */
+    ps2_settings_defaults(&ps2_cfg);
+    for (int a = 0; a < PS2_ACT_COUNT; a++)
+        for (int k = 0; k < PS2_BIND_SLOTS; k++) ps2_settings_bind_pad(&ps2_cfg, a, k, 0);
+    ps2_settings_set_pad_layout(&ps2_cfg, PS2_LAYOUT_CLASSIC);
+    ps2_settings_save();
+    ps2_settings_load();
+    ps2_settings_set_pad_layout(&ps2_cfg, PS2_LAYOUT_CUSTOM);
+    static const int none[PS2_ACT_COUNT][PS2_BIND_SLOTS];
+    EXPECT(!memcmp(ps2_cfg.pad, none, sizeof none), "emptied Custom set came back filled");
+
+    /* Native PS2 keeps the controls */
+    ps2_settings_defaults(&ps2_cfg);
+    ps2_settings_bind_pad(&ps2_cfg, PS2_ACT_CROSS, 0, 4);
+    pad_state a, b;
+    walk_get(&a, &ps2_cfg);
+    ps2_settings_native(&ps2_cfg);
+    walk_get(&b, &ps2_cfg);
+    EXPECT(!memcmp(&a, &b, sizeof a), "Native PS2 changed the controls");
+#undef EXPECT
+    ps2_settings_defaults(&ps2_cfg);
+    ps2_settings_save();
+    return !bad;
 }
 
 int main(void) {
@@ -165,15 +404,62 @@ int main(void) {
         const int l1 = ps2_cfg.pad[PS2_ACT_L1][0], l2 = ps2_cfg.pad[PS2_ACT_L2][0];
         CHECK(ps2_cfg.pad_layout == PS2_LAYOUT_CLASSIC, "default layout is not Classic");
         ps2_settings_set_pad_layout(&ps2_cfg, PS2_LAYOUT_MODERN);
-        CHECK(ps2_cfg.pad[PS2_ACT_L1][0] == l2 && ps2_cfg.pad[PS2_ACT_L2][0] == l1, "Modern did not swap L1/L2");
+        CHECK(ps2_cfg.pad[PS2_ACT_L1][0] == l2 && ps2_cfg.pad[PS2_ACT_L2][0] == l1, "Modern did not set L2 on L1");
         ps2_settings_save();
         ps2_settings_load();
         CHECK(ps2_cfg.pad_layout == PS2_LAYOUT_MODERN && ps2_cfg.pad[PS2_ACT_L1][0] == l2,
               "Modern layout did not survive a reload");
         ps2_settings_set_pad_layout(&ps2_cfg, PS2_LAYOUT_CLASSIC);
-        CHECK(ps2_cfg.pad[PS2_ACT_L1][0] == l1, "Classic did not swap back");
+        CHECK(ps2_cfg.pad[PS2_ACT_L1][0] == l1, "Classic did not put L1 back");
+
+        /* A remapped row is Custom, and picking a preset does not lose it. */
+        const int y = PS2_PADBIND_BUTTON(3);
+        ps2_cfg.pad[PS2_ACT_L1][0] = y;
+        ps2_cfg.pad_layout = PS2_LAYOUT_CUSTOM;
+        ps2_settings_set_pad_layout(&ps2_cfg, PS2_LAYOUT_MODERN);
+        CHECK(ps2_cfg.pad[PS2_ACT_L1][0] == l2, "Modern did not replace the custom row");
+        ps2_settings_save();
+        ps2_settings_load();
+        CHECK(ps2_cfg.pad_layout == PS2_LAYOUT_MODERN, "Modern was not kept beside a Custom set");
+        ps2_settings_set_pad_layout(&ps2_cfg, PS2_LAYOUT_CUSTOM);
+        CHECK(ps2_cfg.pad[PS2_ACT_L1][0] == y, "the Custom set did not come back");
+
+        /* A preset beside a Custom set cannot be edited. */
+        ps2_settings_set_pad_layout(&ps2_cfg, PS2_LAYOUT_CLASSIC);
+        CHECK(ps2_settings_pad_locked(&ps2_cfg)
+              && !ps2_settings_bind_pad(&ps2_cfg, PS2_ACT_CROSS, 1, PS2_PADBIND_BUTTON(1))
+              && ps2_cfg.pad[PS2_ACT_CROSS][1] == 0 && ps2_cfg.pad_layout == PS2_LAYOUT_CLASSIC,
+              "a preset beside a Custom set was edited");
+
+        /* Resetting a preset's rows leaves the Custom set alone. */
+        ps2_settings_set_pad_layout(&ps2_cfg, PS2_LAYOUT_MODERN);
+        ps2_settings_reset_pad(&ps2_cfg);
+        ps2_settings_set_pad_layout(&ps2_cfg, PS2_LAYOUT_CUSTOM);
+        CHECK(ps2_cfg.pad[PS2_ACT_L1][0] == y, "reset to defaults overwrote the Custom set");
+
+        /* Copying a preset to Custom replaces the set, then edits build on it. */
+        ps2_settings_set_pad_layout(&ps2_cfg, PS2_LAYOUT_MODERN);
+        ps2_settings_copy_to_custom_pad(&ps2_cfg);
+        CHECK(ps2_cfg.pad_layout == PS2_LAYOUT_CUSTOM && ps2_cfg.pad[PS2_ACT_L1][0] == l2,
+              "Set Custom to this layout did not copy Modern");
+        ps2_settings_set_pad_layout(&ps2_cfg, PS2_LAYOUT_CLASSIC);
+        ps2_settings_set_pad_layout(&ps2_cfg, PS2_LAYOUT_CUSTOM);
+        CHECK(ps2_cfg.pad[PS2_ACT_L1][0] == l2, "the copied set did not come back");
+        ps2_cfg.pad[PS2_ACT_L1][0] = y;
+
+        /* An old file that says Classic over remapped rows loads as Custom. */
+        ps2_cfg.pad_layout = PS2_LAYOUT_CLASSIC;
+        ps2_settings_save();
+        ps2_settings_load();
+        CHECK(ps2_cfg.pad_layout == PS2_LAYOUT_CUSTOM && ps2_cfg.pad[PS2_ACT_L1][0] == y,
+              "remapped rows did not load as Custom");
+        ps2_settings_defaults(&ps2_cfg);
         ps2_settings_save();
     }
+
+    CHECK(walk_pad_layouts(), "a controller action moved a button it should not have");
+    CHECK(random_pad_actions(200000), "a random run moved a button it should not have");
+    CHECK(odd_pad_files(), "an odd settings file changed the controls");
 
     {
         FILE *f = fopen(ps2_settings_path(), "w");
@@ -257,7 +543,7 @@ int main(void) {
                 CHECK(lx == -127 || lx == 128 || ly == -127 || ly == 128,
                       "full deflection at %d degrees did not reach the edge (%d, %d)", deg, lx, ly);
             if (dg || scales[b] <= 1.0f) {
-                float gx = copysignf(game_axis(x), (float)lx), gy = copysignf(game_axis(y), (float)ly);
+                float gx = (float)lx, gy = (float)ly;   /* as sent: the game's centre bends only tiny axes */
                 float da = fabsf(atan2f(gy, gx) - atan2f(cy, cx));
                 if (da > 3.14159265f) da = 2.0f * 3.14159265f - da;
                 CHECK(da < 1.5f * 3.14159265f / 180.0f,
@@ -281,7 +567,7 @@ int main(void) {
                 ps2_pad_stick(d.deadzone, d.axis_scale, d.diagonal, 0, v, NULL, &x, &y);
                 CHECK(fabsf(game_axis(x) - fabsf(cx) * r / m) < 0.03f
                       && fabsf(game_axis(y) - fabsf(cy) * r / m) < 0.03f,
-                      "past the game's dead zone, %d%% at %d degrees reads %.2f, %.2f",
+                      "the game does not read %d%% at %d degrees as pushed (%.2f, %.2f)",
                       k, deg, (double)game_axis(x), (double)game_axis(y));
             }
         }
@@ -303,7 +589,7 @@ int main(void) {
         our_stick(0.25f, 1.0f, 0, 0, 6553, 0, &x, &y);
         CHECK(x == 127 && y == 127, "20%% inside a 25%% dead zone (%u)", x);
         our_stick(0.25f, 1.0f, 0, 0, 9830, 0, &x, &y);
-        CHECK(fabsf(game_axis(x) - 0.0667f) < 0.02f,
+        CHECK(fabsf(game_axis(x) - 0.0667f) < 0.025f,
               "30%% outside a 25%% dead zone does not start again from zero (%u)", x);
         our_stick(0.25f, 1.0f, 0, 0, 6553, 6553, &x, &y);
         CHECK(x > 127 && x == y, "the dead zone is not radial (%u, %u)", x, y);
@@ -322,9 +608,9 @@ int main(void) {
             ps2_pad_stick(0.0f, 1.0f, 1, 0, centre, NULL, &x, &y);
             CHECK(x == 127 && y == 127, "a centred stick moved (%u, %u)", x, y);
             ps2_pad_stick(0.0f, 1.0f, 0, 0, tiny, NULL, &x, &y);
-            CHECK(x >= 191 && y == 127, "2%% right did not start past the game's dead zone (%u)", x);
+            CHECK(x == 130 && y == 127, "2%% right is not sent as it is (%u)", x);
             ps2_pad_stick(0.0f, 1.0f, 0, 0, diag, NULL, &x, &y);
-            CHECK(y >= 191 && y < x, "the axes did not skip the game's dead zone apart (%u, %u)", x, y);
+            CHECK(y == 130 && x == 140, "the axes are not sent as they are (%u, %u)", x, y);
             ps2_pad_stick(0.25f, 1.0f, 0, 0, tiny, NULL, &x, &y);
             CHECK(x == 127 && y == 127, "a stick inside the dead zone moved (%u)", x);
             ps2_pad_stick(0.0f, 1.0f, 1, 0, corner, NULL, &x, &y);
@@ -337,15 +623,16 @@ int main(void) {
             const float half_left[4] = { 0.0f, 0.0f, 0.5f, 0.0f };
             const float key_mouse[4] = { 0.0f, 0.0f, 0.3f, 1.0f };
             ps2_pad_stick(0.25f, 2.0f, 1, 3, none, half_diag, &x, &y);
-            CHECK(x == 223 && y == 223, "the controller settings changed the mouse (%u, %u)", x, y);
+            CHECK(x == 191 && y == 191, "the controller settings changed the mouse (%u, %u)", x, y);
             ps2_pad_stick(0.0f, 1.0f, 0, 0, right, half_left, &x, &y);
             CHECK(x == 255 && y == 127, "the larger of controller and mouse did not win (%u)", x);
             ps2_pad_stick(0.0f, 1.0f, 0, 0, none, key_mouse, &x, &y);
             CHECK(fabsf(game_axis(x) - 0.7f) < 0.02f && y == 127,
                   "a key and the mouse pushing apart did not leave the difference (%u)", x);
-            CHECK(feq(ps2_pad_past_deadzone(0.1f), 0.55f) && ps2_pad_past_deadzone(0.0f) == 0.0f
-                  && feq(ps2_pad_past_deadzone(-0.6f), -0.8f) && feq(ps2_pad_past_deadzone(1.0f), 1.0f),
-                  "past the game's dead zone");
+            /* a stick resting one byte either side of centre, as 8-bit controllers do */
+            CHECK(game_axis(126) == 0.0f && game_axis(127) == 0.0f && game_axis(128) == 0.0f
+                  && game_axis(129) == 0.0f && game_axis(0) == 1.0f && game_axis(255) > 0.99f,
+                  "the game's centre");
         }
 
         CHECK(ps2_pad_trigger(0.0f, 0.5f, &p) == 1 && p == 127, "half trigger (%u)", p);

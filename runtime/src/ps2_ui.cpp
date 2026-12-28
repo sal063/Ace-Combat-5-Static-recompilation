@@ -136,12 +136,8 @@ void bind_key(int act, int slot, int sc) {
 }
 
 void bind_pad(int act, int slot, int code) {
-    if (code > 0)
-        for (int a = 0; a < PS2_ACT_COUNT; a++)
-            for (int k = 0; k < PS2_BIND_SLOTS; k++)
-                if (ps2_cfg.pad[a][k] == code) ps2_cfg.pad[a][k] = 0;
-    ps2_cfg.pad[act][slot] = code;
-    changed(0);
+    if (ps2_cfg.pad[act][slot] == code) return;
+    if (ps2_settings_bind_pad(&ps2_cfg, act, slot, code)) changed(0);
 }
 
 void bind(int kind, int act, int slot, int code) {
@@ -677,14 +673,16 @@ void ao_controls() {
 }
 
 void layout_control() {
-    static const char *const LAYOUTS[] = { "Classic (PS2)", "Modern" };
+    static const char *const LAYOUTS[] = { "Classic (PS2)", "Modern", "Custom" };
     int layout = ps2_cfg.pad_layout;
-    if (ImGui::Combo("Controller layout", &layout, LAYOUTS, 2)) {
+    if (ImGui::Combo("Controller layout", &layout, LAYOUTS, 3)) {
         ps2_settings_set_pad_layout(&ps2_cfg, layout);
         changed(0);
     }
-    help("Classic: keeps the PS2 layout.\n"
-         "Modern: swaps L1 with L2, R1 with R2, and Square with Select.\n"
+    help("Picking a layout sets the buttons in the Controller tab.\n"
+         "Classic: the PS2 layout.\n"
+         "Modern: L1 and L2, R1 and R2, and Square and Select trade places.\n"
+         "Custom: your own buttons. Changing any button selects it. Once saved, buttons are changed only under Custom.\n"
          "The game's own button prompts keep the PS2 names.");
 }
 
@@ -869,9 +867,10 @@ void tab_quick() {
     if (ImGui::Button("Reset all settings to defaults")) ImGui::OpenPopup("Reset all settings?");
     ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     if (ImGui::BeginPopupModal("Reset all settings?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextUnformatted("Graphics, display, bindings and dead zones all return to their defaults.");
+        ImGui::TextUnformatted("Graphics, display, bindings and dead zones all return to their defaults.\n"
+                               "A saved Custom controller layout is kept.");
         if (ImGui::Button("Reset", ImVec2(ImGui::GetFontSize() * 7.0f, 0.0f))) {
-            ps2_settings_defaults(&ps2_cfg);
+            ps2_settings_reset_all(&ps2_cfg);
             changed(PS2_CFG_SWAPCHAIN | PS2_CFG_WINDOW | PS2_CFG_SAMPLER | PS2_CFG_FPS);
             ImGui::CloseCurrentPopup();
         }
@@ -1130,14 +1129,23 @@ void tab_controller() {
                        "direction you want. Esc cancels; Backspace or a right-click clears it.");
     layout_control();
     if (ImGui::Button("Reset controller to defaults")) {
-        /* the defaults of the layout picked above */
-        int layout = ps2_cfg.pad_layout;
-        ps2_settings_default_bindings(&ps2_cfg, 0, 1);
-        ps2_cfg.pad_layout = PS2_LAYOUT_CLASSIC;
-        ps2_settings_set_pad_layout(&ps2_cfg, layout);
+        /* the rows of the layout picked above; from Custom, Classic's */
+        ps2_settings_reset_pad(&ps2_cfg);
         changed(0);
     }
+    if (ps2_cfg.pad_layout != PS2_LAYOUT_CUSTOM) {
+        ImGui::SameLine();
+        if (ImGui::Button("Set Custom to this layout")) {
+            ps2_settings_copy_to_custom_pad(&ps2_cfg);
+            changed(0);
+        }
+    }
+    bool locked = ps2_settings_pad_locked(&ps2_cfg) != 0;
+    if (locked)
+        ImGui::TextColored(WARN, "To change buttons, pick Custom above.");
+    ImGui::BeginDisabled(locked);
     binding_table(true);
+    ImGui::EndDisabled();
 }
 
 void stick_view(int s, float size) {
@@ -1161,20 +1169,49 @@ void stick_view(int s, float size) {
     dl->AddLine(ctr - ImVec2(r, 0.0f), ctr + ImVec2(r, 0.0f), IM_COL32(60, 72, 66, 255));
     dl->AddLine(ctr - ImVec2(0.0f, r), ctr + ImVec2(0.0f, r), IM_COL32(60, 72, 66, 255));
     dl->AddRect(ctr - ImVec2(r, r), ctr + ImVec2(r, r), IM_COL32(130, 150, 140, 255), 0.0f, 0, 1.5f);
-    ImVec2 gdz(r * PS2_PAD_GAME_DEADZONE, r * PS2_PAD_GAME_DEADZONE);
-    dl->AddRect(ctr - gdz, ctr + gdz, IM_COL32(90, 150, 230, 200), 0.0f, 0, 1.5f);
     dl->AddCircleFilled(ctr + ImVec2(ox * r, oy * r), 5.5f, IM_COL32(100, 235, 130, 255));
     ImGui::Text("X %3u  Y %3u", (unsigned)bx, (unsigned)by);
 }
 
+/* L1/L2 on the left and R1/R2 on the right, each named with what is bound to it:
+ * the Modern layout swaps them, so a physical trigger may be L1 rather than L2. */
+void trigger_view() {
+    static const int ACTS[2][2] = { { PS2_ACT_L1, PS2_ACT_R1 }, { PS2_ACT_L2, PS2_ACT_R2 } };
+    int is_gp = ps2_video_controller_is_gamepad();
+    if (!ImGui::BeginTable("triggers", 2, ImGuiTableFlags_SizingStretchSame))
+        return;
+    for (int row = 0; row < 2; row++) {
+        for (int side = 0; side < 2; side++) {
+            int act = ACTS[row][side];
+            int a = ps2_cfg.pad[act][0], b = ps2_cfg.pad[act][1];
+            float v = ps2_video_pad_action(act);
+            unsigned char pressure;
+            int held = ps2_pad_trigger(ps2_cfg.button_deadzone, v, &pressure);
+            char overlay[48];
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();   /* keeps both columns level */
+            /* two calls: ps2_padbind_name_ex may reuse its buffer */
+            ImGui::Text("%s: %s", ps2_action_name(act), a ? ps2_padbind_name_ex(a, is_gp) : "not assigned");
+            if (b) {
+                ImGui::SameLine(0.0f, 0.0f);
+                ImGui::Text(" or %s", ps2_padbind_name_ex(b, is_gp));
+            }
+            snprintf(overlay, sizeof overlay, "%.0f%%  %s, pressure %u",
+                     (double)(v * 100.0f), held ? "held" : "released", (unsigned)pressure);
+            ImGui::ProgressBar(v, ImVec2(-FLT_MIN, 0.0f), overlay);
+        }
+    }
+    ImGui::EndTable();
+}
+
 void tab_analog() {
-    ImGui::TextWrapped("Controller sticks only. The game ignores the first half of each stick axis, "
-                       "so a moved axis starts past it.");
+    ImGui::TextWrapped("Controller sticks only. The game's own dead zone, half of each stick axis, "
+                       "is narrowed to a small centre, so the whole axis steers.");
     env_note("PS2_PAD_DEADZONE", "overrides the analog dead zone");
     if (!ps2_video_controller_id())
         ImGui::TextDisabled("Connect a controller or flight stick to see the live preview.");
     else
-        ImGui::TextDisabled("Green: what the game receives. Blue: the game's dead zone.");
+        ImGui::TextDisabled("Green: what the game receives.");
 
     static const char *const INVERT[] = {
         "Not inverted", "Invert left/right", "Invert up/down", "Invert left/right + up/down",
@@ -1218,16 +1255,8 @@ void tab_analog() {
     }
 
     if (ps2_video_controller_id()) {
-        ImGui::SeparatorText("Triggers");
-        for (int t = 0; t < 2; t++) {
-            float v = ps2_video_pad_action(t ? PS2_ACT_R2 : PS2_ACT_L2);
-            unsigned char pressure;
-            int held = ps2_pad_trigger(ps2_cfg.button_deadzone, v, &pressure);
-            char overlay[48];
-            snprintf(overlay, sizeof overlay, "%s raw %.0f%%  %s, pressure %u", t ? "R2" : "L2",
-                     (double)(v * 100.0f), held ? "held" : "released", (unsigned)pressure);
-            ImGui::ProgressBar(v, ImVec2(-FLT_MIN, 0.0f), overlay);
-        }
+        ImGui::SeparatorText("Shoulder buttons and triggers");
+        trigger_view();
     }
 }
 

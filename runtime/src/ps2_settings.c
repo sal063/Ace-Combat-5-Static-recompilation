@@ -154,6 +154,8 @@ void ps2_settings_default_bindings(ps2_settings *s, int keyboard, int pad) {
     }
 }
 
+static int clampi(int v, int lo, int hi);
+
 static void swap_pad(ps2_settings *s, int a, int b) {
     for (int k = 0; k < PS2_BIND_SLOTS; k++) {
         int t = s->pad[a][k];
@@ -162,34 +164,83 @@ static void swap_pad(ps2_settings *s, int a, int b) {
     }
 }
 
-void ps2_settings_set_pad_layout(ps2_settings *s, int layout) {
-    layout = layout == PS2_LAYOUT_MODERN ? PS2_LAYOUT_MODERN : PS2_LAYOUT_CLASSIC;
-    if (s->pad_layout == layout) return;
+/* The rows Classic or Modern puts in the controller table. */
+static void layout_rows(ps2_settings *s, int layout) {
+    ps2_settings_default_bindings(s, 0, 1);
+    if (layout != PS2_LAYOUT_MODERN) return;
     swap_pad(s, PS2_ACT_L1, PS2_ACT_L2);
     swap_pad(s, PS2_ACT_R1, PS2_ACT_R2);
     swap_pad(s, PS2_ACT_SQUARE, PS2_ACT_SELECT);
+}
+
+int ps2_settings_has_custom_pad(const ps2_settings *s) {
+    return s->pad_layout == PS2_LAYOUT_CUSTOM || s->pad_custom_saved;
+}
+
+static void keep_custom_pad(ps2_settings *s) {
+    memcpy(s->pad_custom, s->pad, sizeof s->pad);
+    s->pad_custom_saved = 1;
+}
+
+void ps2_settings_set_pad_layout(ps2_settings *s, int layout) {
+    layout = clampi(layout, PS2_LAYOUT_CLASSIC, PS2_LAYOUT_CUSTOM);
+    if (s->pad_layout == layout) return;
+    if (s->pad_layout == PS2_LAYOUT_CUSTOM) keep_custom_pad(s);
+    if (layout != PS2_LAYOUT_CUSTOM) {
+        layout_rows(s, layout);
+    } else if (ps2_settings_has_custom_pad(s)) {
+        memcpy(s->pad, s->pad_custom, sizeof s->pad);
+    }   /* with no Custom set saved yet, it starts from the rows on screen */
     s->pad_layout = layout;
 }
 
-/* A settings file written before controller_layout existed loads with the
- * default layout whatever its bindings are. Read the layout off the
- * first binding slot of the three swapped pairs: all default means Classic, all
- * swapped means Modern, anything else keeps what the file said. */
-static void detect_pad_layout(ps2_settings *s) {
-    static const int pairs[3][2] = {
-        { PS2_ACT_L1, PS2_ACT_L2 }, { PS2_ACT_R1, PS2_ACT_R2 }, { PS2_ACT_SQUARE, PS2_ACT_SELECT },
-    };
-    ps2_settings d;
-    memset(&d, 0, sizeof d);
-    ps2_settings_default_bindings(&d, 0, 1);
-    int classic = 1, modern = 1;
-    for (int i = 0; i < 3; i++) {
-        const int a = pairs[i][0], b = pairs[i][1];
-        if (s->pad[a][0] != d.pad[a][0] || s->pad[b][0] != d.pad[b][0]) classic = 0;
-        if (s->pad[a][0] != d.pad[b][0] || s->pad[b][0] != d.pad[a][0]) modern = 0;
+/* Once a Custom set exists, Classic's and Modern's rows cannot be edited: an
+ * edit would have to replace that set, or swap it onto the screen. */
+int ps2_settings_pad_locked(const ps2_settings *s) {
+    return s->pad_layout != PS2_LAYOUT_CUSTOM && ps2_settings_has_custom_pad(s);
+}
+
+/* A remap changes the row edited, takes the button off any other row, and
+ * changes nothing else. */
+int ps2_settings_bind_pad(ps2_settings *s, int act, int slot, int code) {
+    if (ps2_settings_pad_locked(s)) return 0;
+    if (s->pad[act][slot] == code) return 1;
+    if (code > 0)
+        for (int a = 0; a < PS2_ACT_COUNT; a++)
+            for (int k = 0; k < PS2_BIND_SLOTS; k++)
+                if (s->pad[a][k] == code) s->pad[a][k] = 0;
+    s->pad[act][slot] = code;
+    s->pad_layout = PS2_LAYOUT_CUSTOM;
+    return 1;
+}
+
+void ps2_settings_reset_pad(ps2_settings *s) {
+    if (s->pad_layout == PS2_LAYOUT_CUSTOM) {
+        keep_custom_pad(s);
+        s->pad_layout = PS2_LAYOUT_CLASSIC;
     }
-    if (classic) s->pad_layout = PS2_LAYOUT_CLASSIC;
-    else if (modern) s->pad_layout = PS2_LAYOUT_MODERN;
+    layout_rows(s, s->pad_layout);
+}
+
+void ps2_settings_copy_to_custom_pad(ps2_settings *s) {
+    keep_custom_pad(s);
+    s->pad_layout = PS2_LAYOUT_CUSTOM;
+}
+
+/* A file that says Classic or Modern but has other rows (hand edited, or
+ * remapped before Custom existed) is Custom: its rows are left as they are. */
+static void detect_pad_layout(ps2_settings *s) {
+    ps2_settings rows;
+    if (s->pad_layout == PS2_LAYOUT_CUSTOM) return;
+    memset(&rows, 0, sizeof rows);
+    for (int layout = PS2_LAYOUT_CLASSIC; layout <= PS2_LAYOUT_MODERN; layout++) {
+        layout_rows(&rows, layout);
+        if (!memcmp(s->pad, rows.pad, sizeof s->pad)) {
+            s->pad_layout = layout;
+            return;
+        }
+    }
+    s->pad_layout = PS2_LAYOUT_CUSTOM;
 }
 
 typedef struct {
@@ -314,6 +365,15 @@ void ps2_settings_defaults(ps2_settings *s) {
     s->axis_scale = 1.0f;
     s->button_deadzone = 0.0f;
     s->diagonal = 1;
+}
+
+void ps2_settings_reset_all(ps2_settings *s) {
+    int custom[PS2_ACT_COUNT][PS2_BIND_SLOTS];
+    const int saved = ps2_settings_has_custom_pad(s);
+    memcpy(custom, s->pad_layout == PS2_LAYOUT_CUSTOM ? s->pad : s->pad_custom, sizeof custom);
+    ps2_settings_defaults(s);
+    memcpy(s->pad_custom, custom, sizeof custom);
+    s->pad_custom_saved = saved;
 }
 
 /* The game as the PS2 showed and played it: everything this port adds to the
@@ -453,7 +513,7 @@ static void sanitize(ps2_settings *s) {
     s->debug_hotkeys = s->debug_hotkeys != 0;
     s->game_169 = s->game_169 != 0;
     s->movie_fill = s->movie_fill != 0;
-    s->pad_layout = clampi(s->pad_layout, PS2_LAYOUT_CLASSIC, PS2_LAYOUT_MODERN);
+    s->pad_layout = clampi(s->pad_layout, PS2_LAYOUT_CLASSIC, PS2_LAYOUT_CUSTOM);
     s->check_updates = s->check_updates != 0;
     s->mouse_flight = s->mouse_flight != 0;
     s->mouse_sens = clampf(s->mouse_sens, 0.1f, 4.0f);
@@ -473,6 +533,8 @@ static void sanitize(ps2_settings *s) {
                      || c == PS2_KEYBIND_WHEEL_UP || c == PS2_KEYBIND_WHEEL_DOWN;
             if (c < 0 || (c >= SDL_SCANCODE_COUNT && !mouse)) s->key[a][k] = 0;
             if (s->pad[a][k] < 0 || s->pad[a][k] > PS2_PADBIND_MAX) s->pad[a][k] = 0;
+            if (s->pad_custom[a][k] < 0 || s->pad_custom[a][k] > PS2_PADBIND_MAX)
+                s->pad_custom[a][k] = 0;
         }
     s->deadzone = clampf(s->deadzone, 0.0f, 1.0f);
     s->axis_scale = clampf(s->axis_scale, 0.01f, 2.0f);
@@ -572,7 +634,7 @@ static const cfg_field fields[] = {
     FI("display", "game_16_9", game_169, "1 keep the game's own screen option on 16:9; 0 leave it to the game's options menu"),
     FI("display", "cutscene_fill", movie_fill, "1 story cutscenes fill the 16:9 screen (crops about 5% at each side)"),
     FI("input", "controller_layout", pad_layout,
-       "0 classic (PS2), 1 modern (L1/L2, R1/R2, Square/Select swapped); the bindings below already carry it, so change it in the F4 menu"),
+       "0 classic (PS2), 1 modern (L1/L2, R1/R2, Square/Select swapped), 2 custom; change it in the F4 menu"),
     FI("general", "check_for_updates", check_updates, "1 ask GitHub at start whether a newer release exists (nothing is downloaded)"),
     FF("analog", "deadzone", deadzone, "controller sticks, 0..1"),
     FF("analog", "axis_scale", axis_scale, "controller stick sensitivity, 0.01..2"),
@@ -772,17 +834,21 @@ void ps2_settings_load(void) {
                 snprintf(ps2_cfg.disc_path, sizeof ps2_cfg.disc_path, "%s", val);
             continue;
         }
-        if (!strcmp(section, "keyboard") || !strcmp(section, "controller")) {
+        if (!strcmp(section, "keyboard") || !strcmp(section, "controller")
+            || !strcmp(section, "controller_custom")) {
             int act, a = 0, b = 0, *slot;
             for (act = 0; act < PS2_ACT_COUNT; act++)
                 if (!strcmp(key, act_keys[act])) break;
             if (section[0] == 'k')
                 slot = act < PS2_ACT_COUNT ? ps2_cfg.key[act] : NULL;
+            else if (!strcmp(section, "controller_custom"))
+                slot = act < PS2_ACT_COUNT ? ps2_cfg.pad_custom[act] : NULL;
             else
                 slot = act < PS2_ACT_COUNT ? ps2_cfg.pad[act] : NULL;
             if (!slot || sscanf(val, "%d %d", &a, &b) < 1) continue;
             slot[0] = a;
             slot[1] = b;
+            if (!strcmp(section, "controller_custom")) ps2_cfg.pad_custom_saved = 1;
             continue;
         }
         if (!strcmp(section, "analog")) {
@@ -853,6 +919,14 @@ void ps2_settings_save(void) {
         fprintf(f, "%-26s = %3d %3d    ; %s, %s\n", act_keys[a], ps2_cfg.pad[a][0],
                 ps2_cfg.pad[a][1], ps2_padbind_name(ps2_cfg.pad[a][0]),
                 ps2_padbind_name(ps2_cfg.pad[a][1]));
+    {
+        if (ps2_cfg.pad_custom_saved) {
+            fprintf(f, "\n[controller_custom]\n; your Custom layout, kept while Classic or Modern is on\n");
+            for (int a = 0; a < PS2_ACT_COUNT; a++)
+                fprintf(f, "%-26s = %3d %3d\n", act_keys[a], ps2_cfg.pad_custom[a][0],
+                        ps2_cfg.pad_custom[a][1]);
+        }
+    }
     if (ps2_cfg.disc_path[0]) {
         fprintf(f, "\n[paths]\n%-26s = %s\n", "disc", ps2_cfg.disc_path);
     }
@@ -995,12 +1069,6 @@ static unsigned char stick_byte(float f) {
     return (unsigned char)clampf(b + 0.5f, 0.0f, 255.0f);
 }
 
-/* A moved axis starts just past the game's own dead zone, so the game responds from the centre. */
-float ps2_pad_past_deadzone(float f) {
-    if (stick_byte(f) == 127) return f;
-    return copysignf(PS2_PAD_GAME_DEADZONE + (1.0f - PS2_PAD_GAME_DEADZONE) * fabsf(f), f);
-}
-
 void ps2_pad_stick(float deadzone, float axis_scale, int diagonal, int invert, const float pad[4],
                    const float other[4], unsigned char *x, unsigned char *y) {
     float fx = pad[3] - pad[2], fy = pad[1] - pad[0], r = sqrtf(fx * fx + fy * fy);
@@ -1013,11 +1081,11 @@ void ps2_pad_stick(float deadzone, float axis_scale, int diagonal, int invert, c
         fx = fx / m * mag;
         fy = fy / m * mag;
     }
-    fx = ps2_pad_past_deadzone(clampf(invert & 1 ? -fx : fx, -1.0f, 1.0f));
-    fy = ps2_pad_past_deadzone(clampf(invert & 2 ? -fy : fy, -1.0f, 1.0f));
+    fx = clampf(invert & 1 ? -fx : fx, -1.0f, 1.0f);
+    fy = clampf(invert & 2 ? -fy : fy, -1.0f, 1.0f);
     if (other) {
-        float ox = ps2_pad_past_deadzone(other[3] - other[2]);
-        float oy = ps2_pad_past_deadzone(other[1] - other[0]);
+        float ox = other[3] - other[2];
+        float oy = other[1] - other[0];
         if (fabsf(ox) > fabsf(fx)) fx = ox;
         if (fabsf(oy) > fabsf(fy)) fy = oy;
     }
